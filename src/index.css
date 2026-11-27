@@ -1,0 +1,76 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap');
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --app-page: #f7f5ef;
+  --app-surface: #fff;
+  --app-input: #fff;
+  --app-text: #242a27;
+  --app-heading: #29483b;
+  --app-muted: #6e766f;
+  --app-border: #e5e5de;
+  --app-subtle: #f1f1ea;
+  --theme-forest: #29483b;
+  --theme-forest-deep: #203a30;
+  --theme-clay: #c77d5a;
+  --theme-sage: #a7b7a5;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: var(--app-text);
+  background: var(--app-page);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  scroll-behavior: smooth;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --app-page: #151a17;
+  --app-surface: #1d2520;
+  --app-input: #151c18;
+  --app-text: #e3e9e3;
+  --app-heading: #d7e3d7;
+  --app-muted: #aab6ab;
+  --app-border: #39453d;
+  --app-subtle: #202923;
+  --theme-forest: #a9c1ad;
+  --theme-forest-deep: #203a30;
+  --theme-clay: #dc9874;
+  --theme-sage: #a7b7a5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--app-text);
+  background: var(--app-page);
+}
+
+.route-loading {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  color: var(--app-muted);
+  background: var(--app-page);
+  font-size: 15px;
+}
+
+button,
+a {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+::selection {
+  color: #fff;
+  background: #29483b;
+}

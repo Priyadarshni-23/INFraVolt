@@ -1,0 +1,132 @@
+.login-shell--signup {
+  min-height: 860px;
+}
+
+.login-panel--signup {
+  padding-top: 24px;
+  padding-bottom: 26px;
+}
+
+.login-panel--signup .login-panel__content {
+  margin-top: 20px;
+}
+
+.login-panel--signup .login-panel__intro {
+  margin-bottom: 18px;
+}
+
+.signup-form {
+  gap: 12px;
+}
+
+.signup-form .login-field {
+  gap: 6px;
+}
+
+.signup-form .login-field__wrap {
+  min-height: 46px;
+}
+
+.signup-form .login-field__wrap input {
+  min-height: 44px;
+}
+
+.signup-field-error {
+  color: #a74637;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.4;
+}
+
+.signup-password-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+
+.signup-password-rules small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--app-muted);
+  font-size: 10px;
+  font-weight: 450;
+}
+
+.signup-password-rules i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b7c0b9;
+}
+
+.signup-password-rules .passed {
+  color: #34704a;
+}
+
+.signup-password-rules .passed i {
+  background: #4a9661;
+}
+
+.signup-submit {
+  width: 100%;
+  margin-top: 3px;
+}
+
+.signup-signin {
+  margin-top: 18px;
+  color: var(--app-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.signup-signin a {
+  margin-left: 4px;
+  color: #456b50;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.signup-signin a:hover {
+  text-decoration: underline;
+}
+
+label.signup-terms {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--app-text);
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.55;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.signup-terms input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 1px 0 0;
+  accent-color: #29483b;
+}
+
+.signup-terms a {
+  color: #355d49;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.signup-terms a:hover {
+  text-decoration: underline;
+}
+
+.signup-terms .signup-field-error {
+  display: block;
+}
+
+@media (max-width: 560px) {
+  .login-panel.login-panel--signup {
+    padding: 22px 18px 26px;
+  }
+}

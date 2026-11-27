@@ -1,0 +1,47 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+
+# Firebase Admin SDK service-account credentials (never commit)
+service-account.json
+service-account.local.json
+serviceAccountKey.json
+serviceaccountkey.json
+credentials.json
+*service-account*.json
+*serviceAccount*.json
+*serviceaccount*.json
+*firebase-admin*.json
+*firebase-adminsdk*.json
+*credentials*.json
+*private-key*.json
+*private_key*.json
+service-account*.pem
+service-account*.key
+firebase-admin*.pem
+firebase-admin*.key
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.config/

@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function activeAccount() {
+      return signedIn() && request.auth.token.accountStatus == 'active';
+    }
+
+    function isSuperAdmin() {
+      return activeAccount() && request.auth.token.role == 'super_admin';
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if signedIn() && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'applicant'
+        && request.resource.data.accountStatus == 'pending';
+      allow update: if isSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /organizations/{organizationId} {
+      allow read: if activeAccount()
+        && (request.auth.token.role == 'super_admin'
+          || request.auth.token.organizationId == organizationId);
+      allow write: if false;
+
+      match /invitations/{invitationId} {
+        allow read, write: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

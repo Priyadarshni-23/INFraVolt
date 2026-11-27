@@ -1,0 +1,141 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() &&
+        (!('accountStatus' in request.auth.token) || request.auth.token.accountStatus == 'active');
+    }
+
+    function getUserRole() {
+      return ('role' in request.auth.token) ? request.auth.token.role : 'authenticated';
+    }
+
+    function isSuperAdmin() {
+      return isActiveUser() && getUserRole() == 'super_admin';
+    }
+
+    function isDepartment() {
+      return isActiveUser() && (getUserRole() == 'department' || getUserRole() == 'department_admin');
+    }
+
+    function isEngineer() {
+      return isActiveUser() && (getUserRole() == 'engineer' || getUserRole() == 'electrical_engineer');
+    }
+
+    function isFieldSurveyor() {
+      return isActiveUser() && (getUserRole() == 'field_surveyor' || getUserRole() == 'surveyor');
+    }
+
+    function isOwner() {
+      return isActiveUser() && (
+        (resource != null && ('uploadedBy' in resource.metadata) && resource.metadata.uploadedBy == request.auth.uid) ||
+        (request.resource != null && ('uploadedBy' in request.resource.metadata) && request.resource.metadata.uploadedBy == request.auth.uid)
+      );
+    }
+
+    function isValidSize() {
+      return request.resource.size > 0 && request.resource.size <= 15 * 1024 * 1024; // 15MB limit
+    }
+
+    function isValidContentType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('image/jpeg')
+        || request.resource.contentType.matches('image/png')
+        || request.resource.contentType.matches('image/webp')
+        || request.resource.contentType.matches('application/msword')
+        || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        || request.resource.contentType.matches('application/vnd.ms-excel')
+        || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    }
+
+    function isValidEntityType(entityType) {
+      return entityType in [
+        'infrastructure',
+        'projects',
+        'departments',
+        'surveys',
+        'assignments',
+        'feasibility',
+        'technical_remarks',
+        'underground_utilities',
+        'soil_flood_assessments',
+        'general'
+      ];
+    }
+
+    function isValidMetadata(entityType, entityId, documentId) {
+      return request.resource.metadata != null
+        && ('uploadedBy' in request.resource.metadata)
+        && request.resource.metadata.uploadedBy == request.auth.uid
+        && ('documentId' in request.resource.metadata)
+        && request.resource.metadata.documentId == documentId
+        && ('relatedEntityType' in request.resource.metadata)
+        && request.resource.metadata.relatedEntityType == entityType
+        && ('relatedEntityId' in request.resource.metadata)
+        && request.resource.metadata.relatedEntityId == entityId;
+    }
+
+    function canUploadForEntity(entityType) {
+      return isSuperAdmin()
+        || isDepartment()
+        || (isEngineer() && entityType != 'departments')
+        || (isFieldSurveyor() && (entityType in ['surveys', 'assignments']))
+        || (!('role' in request.auth.token) && isValidEntityType(entityType));
+    }
+
+    function canReadEntityDocument(entityType) {
+      return isSuperAdmin()
+        || isDepartment()
+        || (isEngineer() && entityType != 'departments')
+        || (isFieldSurveyor() && (entityType in ['surveys', 'assignments']) && (isOwner() || !('uploadedBy' in resource.metadata)))
+        || isOwner()
+        || (!('role' in request.auth.token) && (isOwner() || entityType in ['surveys', 'infrastructure', 'projects', 'general']));
+    }
+
+    function canDeleteEntityDocument() {
+      return isSuperAdmin()
+        || isDepartment()
+        || isOwner();
+    }
+
+    match /documents/{entityType}/{entityId}/{documentId}/{filename} {
+      allow read: if isActiveUser() && canReadEntityDocument(entityType);
+
+      allow create: if isActiveUser()
+        && isValidSize()
+        && isValidContentType()
+        && isValidEntityType(entityType)
+        && isValidMetadata(entityType, entityId, documentId)
+        && canUploadForEntity(entityType);
+
+      allow update: if isActiveUser()
+        && isValidSize()
+        && isValidContentType()
+        && canDeleteEntityDocument()
+        && request.resource.metadata != null
+        && resource.metadata != null
+        && request.resource.metadata.uploadedBy == resource.metadata.uploadedBy
+        && request.resource.metadata.documentId == resource.metadata.documentId
+        && request.resource.metadata.relatedEntityType == resource.metadata.relatedEntityType
+        && request.resource.metadata.relatedEntityId == resource.metadata.relatedEntityId;
+
+      allow delete: if isActiveUser() && canDeleteEntityDocument();
+    }
+
+    // Verification documents (Degrees, marksheets, appointment letters, org registration proof)
+    // Secure lifecycle: Applicants may upload their documents, but submitted evidence is immutable (cannot be overwritten or deleted by applicants).
+    // Super Admin retains review access and administrative maintenance capability.
+    match /verification_documents/{userId}/{documentId}/{filename} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin());
+      allow create: if isAuthenticated()
+        && (request.auth.uid == userId || isSuperAdmin())
+        && isValidSize()
+        && isValidContentType();
+      allow update, delete: if isSuperAdmin();
+    }
+  }
+}
