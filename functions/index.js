@@ -1,12 +1,27 @@
 const admin = require('firebase-admin')
 const { createHash, randomBytes } = require('node:crypto')
 const { onCall, HttpsError } = require('firebase-functions/v2/https')
+const { resolveDatabaseUrl } = require('./databaseConfig')
 
-admin.initializeApp()
+const firebaseConfig = process.env.FIREBASE_CONFIG
+  ? JSON.parse(process.env.FIREBASE_CONFIG)
+  : {}
+const projectId = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || firebaseConfig.projectId
+const databaseURL = resolveDatabaseUrl({
+  databaseUrl: process.env.FIREBASE_DATABASE_URL,
+  firebaseConfigDatabaseUrl: firebaseConfig.databaseURL,
+  databaseEmulatorHost: process.env.FIREBASE_DATABASE_EMULATOR_HOST,
+  projectId,
+})
+
+admin.initializeApp({
+  ...firebaseConfig,
+  ...(projectId ? { projectId } : {}),
+  ...(databaseURL ? { databaseURL } : {}),
+})
 
 const rtdb = admin.database()
 const auth = admin.auth()
-const projectId = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT
 const localDevelopmentOrigins = /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/
 
 const configuredOrigins = (process.env.INFRAVOLT_ALLOWED_ORIGINS || '')
@@ -73,9 +88,31 @@ function optionalText(value, field, maxLength) {
   return value.trim()
 }
 
-async function setClaims(uid, role, accountStatus) {
-  await auth.setCustomUserClaims(uid, { role, accountStatus })
+async function setClaims(uid, role, accountStatus, profile = null) {
+  const currentProfile = profile || await getProfile(uid)
+  const departmentId = String(
+    currentProfile?.departmentId || currentProfile?.verification?.departmentId || '',
+  ).trim()
+  const organizationId = String(
+    currentProfile?.organizationId || currentProfile?.verification?.organizationId || '',
+  ).trim()
+  await auth.setCustomUserClaims(uid, {
+    role,
+    accountStatus,
+    ...(departmentId ? { departmentId } : {}),
+    ...(organizationId ? { organizationId } : {}),
+  })
 }
+
+exports.syncMyClaims = onCall(appCheckOptions, async (request) => {
+  const identity = requireUser(request)
+  const profile = await getProfile(identity.uid)
+  if (!profile) {
+    throw new HttpsError('failed-precondition', 'Complete your INFraVolt profile before refreshing access.')
+  }
+  await setClaims(identity.uid, profile.role, profile.accountStatus, profile)
+  return { synchronized: true }
+})
 
 exports.createApplicantProfile = onCall(appCheckOptions, async (request) => {
   const identity = requireUser(request)

@@ -358,8 +358,6 @@ test('Investigate Point 8 (Alternative): Surveyor profile in RTDB was registered
       organizationId: 'ORG-319468',
     },
   }
-  const mapped = mapPlatformUsers({ 'surveyor-uid-1': surveyorApprovedByVerificationService })
-
   // Caller is in department ED-001
   const dbData = {
     users: {

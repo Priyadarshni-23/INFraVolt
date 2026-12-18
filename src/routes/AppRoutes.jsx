@@ -17,6 +17,11 @@ const Register = lazy(() => import('../pages/Auth/Register.jsx'))
 const VerifyEmail = lazy(() => import('../pages/Auth/VerifyEmail.jsx'))
 const PortalWorkspace = lazy(() => import('../portals/PortalWorkspace.jsx'))
 const PendingVerification = lazy(() => import('../pages/Auth/PendingVerification.jsx'))
+const CitizenLandingPage = lazy(() => import('../pages/CitizenPortal/CitizenLandingPage.jsx'))
+const CitizenAboutPage = lazy(() => import('../pages/CitizenPortal/CitizenAboutPage.jsx'))
+const CitizenHelpPage = lazy(() => import('../pages/CitizenPortal/CitizenHelpPage.jsx'))
+const CitizenReportPage = lazy(() => import('../pages/CitizenPortal/CitizenReportPage.jsx'))
+const CitizenTrackPage = lazy(() => import('../pages/CitizenPortal/CitizenTrackPage.jsx'))
 
 function AuthBoundary() {
   return (
@@ -57,6 +62,11 @@ function AppRoutes() {
     <Suspense fallback={<main className="route-loading" role="status">Loading INFraVolt…</main>}>
       <Routes>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/citizen" element={<CitizenLandingPage />} />
+        <Route path="/citizen/about" element={<CitizenAboutPage />} />
+        <Route path="/citizen/help" element={<CitizenHelpPage />} />
+        <Route path="/citizen/report" element={<CitizenReportPage />} />
+        <Route path="/citizen/track" element={<CitizenTrackPage />} />
         <Route element={<AuthBoundary />}>
           <Route path="/login" element={<Login />} />
           <Route element={<PublicOnlyRoute />}>

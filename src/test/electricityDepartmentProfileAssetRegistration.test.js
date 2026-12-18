@@ -1,13 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  getApprovedDepartment,
   getVerifiedUserDepartmentId,
 } from '../services/firebase/ownershipService.js'
 import {
   createInfrastructureAsset,
-  parseCoordinates,
-  filterInfrastructure,
 } from '../services/firebase/infrastructureService.js'
 import { classifyDatabaseError } from '../services/firebase/profileService.js'
 import { requireAuthenticatedUid } from '../services/firebase/workflowService.js'

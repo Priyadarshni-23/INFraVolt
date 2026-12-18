@@ -173,8 +173,8 @@ test('Problem 2: classifyFeasibilityVerdict accurately categorizes Feasible, Mit
   assert.equal(classifyFeasibilityVerdict({ status: 'Rejected' }), 'NOT_FEASIBLE')
 
   // Edge cases / Fallbacks
-  assert.equal(classifyFeasibilityVerdict(null), 'FEASIBLE')
-  assert.equal(classifyFeasibilityVerdict({}), 'FEASIBLE')
+  assert.equal(classifyFeasibilityVerdict(null), 'PENDING')
+  assert.equal(classifyFeasibilityVerdict({}), 'PENDING')
 })
 
 test('Problem 2: Feasibility assessments calculate accurate engineering metrics and isolate department records', () => {

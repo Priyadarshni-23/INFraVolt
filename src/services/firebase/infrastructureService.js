@@ -252,13 +252,18 @@ export async function createInfrastructureAsset(assetData, currentUser = null) {
       requestedDepartmentId: assetData.departmentId || null,
     })
 
-    // Duplicate asset ID prevention check
-    const targetRef = child(ref(database), `infrastructure/${assetId}`)
-    const existingSnap = await get(targetRef)
-    if (existingSnap.exists()) {
+    // Use the department-scoped query allowed by RTDB rules; direct reads of missing asset keys are denied.
+    const existingAssetsQuery = query(
+      ref(database, 'infrastructure'),
+      orderByChild('departmentId'),
+      equalTo(departmentId),
+    )
+    const existingAssetsSnap = await get(existingAssetsQuery)
+    if (snapshotToArray(existingAssetsSnap).some((asset) => (asset.assetId || asset.id) === assetId)) {
       throw new Error(`Asset ID '${assetId}' already exists in Infrastructure Registry. Duplicates are not allowed.`)
     }
 
+    const targetRef = child(ref(database), `infrastructure/${assetId}`)
     const now = Date.now()
     const payload = {
       id: assetId,

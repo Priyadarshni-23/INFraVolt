@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280" role="img" aria-label="Illustrative reference showing a damaged electrical distribution box">
+  <rect width="480" height="280" fill="#edf3ec" />
+  <rect y="226" width="480" height="54" fill="#dbe2d8" />
+  <!-- Plinth -->
+  <rect x="150" y="212" width="180" height="16" rx="2" fill="#92a097" />
+  <!-- Feeder pillar cabinet -->
+  <rect x="166" y="76" width="148" height="136" rx="6" fill="#63746b" stroke="#29483b" stroke-width="2.5" />
+  <!-- Open/damaged cabinet door -->
+  <polygon points="314,82 372,96 372,208 314,206" fill="#4f6057" stroke="#29483b" stroke-width="2" />
+  <!-- Interior busbars & breakers -->
+  <rect x="182" y="94" width="116" height="102" rx="3" fill="#24302a" />
+  <rect x="196" y="108" width="12" height="72" rx="2" fill="#c77d5a" />
+  <rect x="224" y="108" width="12" height="72" rx="2" fill="#fbbf24" />
+  <rect x="252" y="108" width="12" height="72" rx="2" fill="#60a5fa" />
+  <rect x="276" y="114" width="14" height="56" rx="2" fill="#e5e7eb" />
+  <!-- Hazard diamond -->
+  <polygon points="343,136 355,150 343,164 331,150" fill="#fbbf24" stroke="#78350f" stroke-width="1.5" />
+  <rect x="20" y="18" width="194" height="26" rx="13" fill="#29483b" />
+  <text x="117" y="35" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">DAMAGED DISTRIBUTION BOX</text>
+</svg>

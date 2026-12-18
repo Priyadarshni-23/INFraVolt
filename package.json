@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node --test src/test/*.test.js",
-    "test:rules": "firebase emulators:exec --only database --project demo-infravolt-department-ownership \"node --test src/test/departmentOwnership.rules.emulator.js\""
+    "test:rules": "firebase emulators:exec --only database --project demo-infravolt-local \"node --test --test-concurrency=1 src/test/departmentOwnership.rules.emulator.js src/test/citizenComplaints.rules.emulator.js src/test/complaintWorkOrders.rules.emulator.js\"",
+    "test:storage-rules": "firebase emulators:exec --only storage --project demo-infravolt-local \"node --test --test-concurrency=1 src/test/storageRules.emulator.js\""
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

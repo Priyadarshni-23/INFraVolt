@@ -97,6 +97,8 @@ export function validateUndergroundUtilityPayload(data) {
  * @param {(records: Array<Object>) => void} onData - Data callback.
  * @param {(err: Error) => void} [onError] - Error callback.
  * @param {Object} [options] - Filter options.
+ * @param {string} [options.departmentId] - Filter assessments for one department.
+ * @param {string} [options.organizationId] - Filter assessments for one organization.
  * @param {string} [options.assessedByUid] - Filter by assessing engineer.
  * @param {string} [options.assetId] - Filter by target asset.
  * @returns {() => void} Teardown unsubscribe function.
@@ -110,7 +112,13 @@ export function subscribeUndergroundUtilities(onData, onError, options = {}) {
   const utilitiesRef = child(ref(database), 'underground_utilities')
   let q = utilitiesRef
 
-  if (options.assessedByUid) {
+  if (options.isSuperAdmin) {
+    q = utilitiesRef
+  } else if (options.departmentId) {
+    q = query(utilitiesRef, orderByChild('departmentId'), equalTo(options.departmentId))
+  } else if (options.organizationId) {
+    q = query(utilitiesRef, orderByChild('organizationId'), equalTo(options.organizationId))
+  } else if (options.assessedByUid) {
     q = query(utilitiesRef, orderByChild('assessedByUid'), equalTo(options.assessedByUid))
   } else if (options.assetId) {
     q = query(utilitiesRef, orderByChild('assetId'), equalTo(options.assetId))
@@ -120,13 +128,16 @@ export function subscribeUndergroundUtilities(onData, onError, options = {}) {
     q,
     (snapshot) => {
       let list = snapshotToArray(snapshot)
-      if (options.assetId && !options.assessedByUid) {
+      if (options.assetId && (options.isSuperAdmin || options.departmentId || options.organizationId || !options.assessedByUid)) {
         list = list.filter((item) => item.assetId === options.assetId)
       }
       onData(list)
     },
     (err) => {
-      const classified = classifyDatabaseError(err)
+      const classified = classifyDatabaseError(err, {
+        path: 'underground_utilities',
+        resourceLabel: 'underground utility assessments',
+      })
       if (onError) onError(classified)
       else console.error('[undergroundUtilitiesService] subscribeUndergroundUtilities error:', classified)
     },

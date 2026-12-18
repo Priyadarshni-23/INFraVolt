@@ -53,6 +53,8 @@ import {
   updateSoilFloodAssessment,
   validateSoilFloodPayload,
 } from '../services/firebase/soilFloodAssessmentService.js'
+import { isCurrentSubmittedTechnicalAssessment } from '../utils/departmentWorkflowUtils.js'
+import { calculateAlternativeEstimate } from '../utils/rateCatalogueUtils.js'
 
 // Mock User Identifiers
 const fakeEngineer = { uid: 'ENG-101', displayName: 'Arjun Mehta', role: 'engineer', accountStatus: 'active' }
@@ -62,6 +64,52 @@ const fakeDepartmentAdmin = { uid: 'DEP-303', displayName: 'Dept Admin', role: '
 const fakeSurveyor = { uid: 'SUR-404', displayName: 'Rahul Verma', role: 'field_surveyor', accountStatus: 'active' }
 const fakeInactiveEngineer = { uid: 'ENG-505', displayName: 'Inactive Engineer', role: 'engineer', accountStatus: 'suspended' }
 const fakePendingApplicant = { uid: 'APP-606', displayName: 'Pending User', role: 'applicant', accountStatus: 'pending' }
+
+test('project costing requires a current submitted Engineer assessment and verified rates and quantities', () => {
+  const survey = { id: 'SVY-1', updatedAt: 100 }
+  const assessment = {
+    assessmentType: 'technical_assessment',
+    status: 'Submitted',
+    sourceSurveyUpdatedAt: 100,
+  }
+  assert.equal(isCurrentSubmittedTechnicalAssessment(assessment, survey), true)
+  assert.equal(isCurrentSubmittedTechnicalAssessment({ ...assessment, sourceSurveyUpdatedAt: 99 }, survey), false)
+  assert.equal(isCurrentSubmittedTechnicalAssessment({ ...assessment, status: 'Draft' }, survey), false)
+
+  const alternative = {
+    requiredMaterials: [{ itemCode: 'CABLE-1', quantityId: 'QTY-1', unit: 'm' }],
+    requiredWorkActivities: [{ itemCode: 'LABOUR-1', quantityId: 'QTY-2', unit: 'hour' }],
+  }
+  const rates = [
+    { departmentId: 'ED-1', itemCode: 'CABLE-1', itemName: 'Cable', rateType: 'Material', unit: 'm', unitRate: 2.5, currency: 'USD' },
+    { departmentId: 'ED-1', itemCode: 'LABOUR-1', itemName: 'Installation', rateType: 'Labour', unit: 'hour', unitRate: 3, currency: 'USD' },
+  ]
+  const quantities = [
+    { id: 'QTY-1', validatedValue: 10, unit: 'm', sourceRecordId: 'SVY-1', sourcePath: 'measurements.routeLength', validatedByUid: 'ENG-1', validatedAt: 110 },
+    { id: 'QTY-2', validatedValue: 2, unit: 'hour', sourceRecordId: 'SVY-1', sourcePath: 'measurements.installHours', validatedByUid: 'ENG-1', validatedAt: 110 },
+  ]
+  const estimate = calculateAlternativeEstimate(
+    alternative,
+    rates,
+    quantities,
+    { taxRateBps: 500, effectiveFrom: '2025-01-01' },
+    new Date('2026-01-01T00:00:00Z'),
+  )
+  assert.equal(estimate.preTaxSubtotal, 31)
+  assert.equal(estimate.finalTotal, 32.55)
+  assert.equal(estimate.canFinalize, true)
+
+  const missingRate = calculateAlternativeEstimate(
+    alternative,
+    rates.slice(0, 1),
+    quantities,
+    { taxRateBps: 500, effectiveFrom: '2025-01-01' },
+    new Date('2026-01-01T00:00:00Z'),
+  )
+  assert.equal(missingRate.finalTotal, null)
+  assert.equal(missingRate.canFinalize, false)
+  assert.match(missingRate.lines[1].issue, /No currently effective approved rate/)
+})
 
 // ============================================================================
 // 1. MODULE 1: ENGINEERING FEASIBILITY ASSESSMENT TESTS

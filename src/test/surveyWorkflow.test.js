@@ -11,15 +11,97 @@ import {
   createSurveyAssignment,
   submitFieldSurvey,
   updateAssignmentStatus,
+  getSurveyAssignmentAction,
+  prepareSurveyAssignment,
   reviewSurvey,
   getSurveyorHistory,
   unwrapSurveyPersistenceError,
+  classifyWorkflowDatabaseError,
 } from '../services/firebase/workflowService.js'
 import { classifyDatabaseError } from '../services/firebase/profileService.js'
 import {
   persistStreetDetails,
   restoreStreetDetailsForm,
 } from '../portals/components/streetDetailsSubmission.js'
+
+test('survey assignment action reflects start, resume, and completed-view states', () => {
+  assert.equal(getSurveyAssignmentAction('Assigned'), 'start')
+  assert.equal(getSurveyAssignmentAction('In progress'), 'resume')
+  assert.equal(getSurveyAssignmentAction('Completed'), 'view')
+  assert.equal(getSurveyAssignmentAction('Revision Requested'), 'continue')
+  assert.equal(getSurveyAssignmentAction('Cancelled'), null)
+})
+
+test('starting an Assigned surveyor assignment validates through the status update', async () => {
+  const updates = []
+  const result = await prepareSurveyAssignment(
+    { id: 'ASG-1', surveyorUid: 'SUR-1', status: 'Assigned' },
+    { uid: 'SUR-1' },
+    async (...args) => updates.push(args),
+  )
+
+  assert.deepEqual(result, { assignmentId: 'ASG-1', action: 'start' })
+  assert.deepEqual(updates, [['ASG-1', 'In progress']])
+})
+
+test('in-progress assignments resume and completed assignments open read-only without status writes', async () => {
+  const updates = []
+  const statusUpdater = async (...args) => updates.push(args)
+
+  const resumed = await prepareSurveyAssignment(
+    { id: 'ASG-2', surveyorUid: 'SUR-1', status: 'In progress' },
+    { uid: 'SUR-1' },
+    statusUpdater,
+  )
+  const viewed = await prepareSurveyAssignment(
+    { id: 'ASG-3', surveyorUid: 'SUR-1', status: 'Completed' },
+    { uid: 'SUR-1' },
+    statusUpdater,
+  )
+
+  assert.deepEqual(resumed, { assignmentId: 'ASG-2', action: 'resume' })
+  assert.deepEqual(viewed, { assignmentId: 'ASG-3', action: 'view' })
+  assert.deepEqual(updates, [])
+})
+
+test('assignment ownership is checked before any status update', async () => {
+  const updates = []
+  await assert.rejects(
+    prepareSurveyAssignment(
+      { id: 'ASG-4', surveyorUid: 'SUR-OTHER', status: 'Assigned' },
+      { uid: 'SUR-1' },
+      async (...args) => updates.push(args),
+    ),
+    /not assigned to this surveyor/,
+  )
+  assert.deepEqual(updates, [])
+})
+
+test('failed Engineer-dispatch status validation prevents opening an Assigned survey', async () => {
+  const dispatchError = new Error('Only an active Engineer-dispatched assignment can be started.')
+  await assert.rejects(
+    prepareSurveyAssignment(
+      { id: 'ASG-5', surveyorUid: 'SUR-1', status: 'Assigned' },
+      { uid: 'SUR-1' },
+      async () => { throw dispatchError },
+    ),
+    (error) => error === dispatchError,
+  )
+})
+
+test('survey dispatch preserves validation errors and identifies the denied Firebase resource', () => {
+  const validationError = new Error('The selected surveyor is not verified.')
+  assert.equal(classifyWorkflowDatabaseError(validationError), validationError)
+
+  const permissionError = new Error('Permission denied')
+  permissionError.code = 'PERMISSION_DENIED'
+  const classified = classifyWorkflowDatabaseError(permissionError, {
+    path: 'users/SUR-1',
+    resourceLabel: 'Field Surveyor profile',
+  })
+  assert.match(classified.message, /Field Surveyor profile/)
+  assert.equal(classified.databasePath, 'users/SUR-1')
+})
 
 test('1. Assignment creation: validates required fields and generates canonical record', async () => {
   const fakeAuth = { uid: 'ENG-1001', displayName: 'Lead Engineer' }
@@ -229,10 +311,51 @@ test('3d. Street Details form submit is wired to the awaited persistence handler
     'utf8',
   )
   assert.match(componentSource, /<form onSubmit=\{handleSubmit\}/)
-  assert.match(componentSource, /await persistStreetDetails\(\{ assignmentId, form, save \}\)/)
+  assert.match(componentSource, /await persistStreetDetails\(\{ assignmentId, form(?:: streetForm)?, save \}\)/)
   assert.match(componentSource, /setError\(saveError\.message \|\| 'Unable to save street details to Firebase\.'/)
   assert.match(workspaceSource, /assignmentId=\{activeSurveyAssignmentId\}/)
   assert.match(workspaceSource, /onAssignmentSelect=\{handleSelectSurveyAssignment\}/)
+})
+
+test('street-detail draft lookup uses the surveyor-scoped query and avoids missing child reads', () => {
+  const workflowSource = fs.readFileSync(
+    path.resolve('src/services/firebase/workflowService.js'),
+    'utf8',
+  )
+  const lookupStart = workflowSource.indexOf('async function getSurveyForAssignment')
+  const lookupEnd = workflowSource.indexOf('\n}', lookupStart)
+  const lookupSource = workflowSource.slice(lookupStart, lookupEnd)
+  const saveStart = workflowSource.indexOf('export async function saveFieldSurveyDraft')
+  const saveEnd = workflowSource.indexOf('\n}', saveStart)
+  const saveSource = workflowSource.slice(saveStart, saveEnd)
+  const writeStart = saveSource.indexOf('await multiPathUpdate(')
+  const preWriteSource = saveSource.slice(0, writeStart)
+
+  assert.ok(lookupStart >= 0)
+  assert.ok(writeStart >= 0)
+  assert.match(lookupSource, /orderByChild\('surveyorUid'\)/)
+  assert.match(lookupSource, /equalTo\(surveyorUid\)/)
+  assert.doesNotMatch(lookupSource, /get\(child\(ref\(database\), `surveys\//)
+  assert.doesNotMatch(preWriteSource, /get\(child\(ref\(database\), `surveys\//)
+})
+
+test('assignment duplicate checks use the authorized department query and surface query failures', () => {
+  const workflowSource = fs.readFileSync(
+    path.resolve('src/services/firebase/workflowService.js'),
+    'utf8',
+  )
+  const createStart = workflowSource.indexOf('export async function createSurveyAssignment')
+  const createEnd = workflowSource.indexOf('\n}\n\n/**', createStart)
+  const createSource = workflowSource.slice(createStart, createEnd)
+  const duplicateCheckStart = createSource.indexOf('Query assignments within the caller')
+  const duplicateCheckEnd = createSource.indexOf('const assignmentPayload', duplicateCheckStart)
+  const duplicateCheckSource = createSource.slice(duplicateCheckStart, duplicateCheckEnd)
+
+  assert.ok(duplicateCheckStart >= 0)
+  assert.match(duplicateCheckSource, /orderByChild\('departmentId'\), equalTo\(assetDeptId\)/)
+  assert.match(duplicateCheckSource, /callerRole === 'super_admin'[\s\S]*orderByChild\('assetId'\)/)
+  assert.match(duplicateCheckSource, /const existingSnap = await get\(existingAsgQuery\)/)
+  assert.doesNotMatch(duplicateCheckSource, /catch\s*\(/)
 })
 
 test('4. Failed submission retaining the draft: preserves draft in local storage upon failure', async () => {
@@ -553,7 +676,7 @@ test('17. Survey report retains persisted sections and exposes them in Engineer 
   assert.match(workspaceSource, /roadConditionSummary/)
   assert.match(workspaceSource, /floodTreeSummary/)
   assert.match(workspaceSource, /formatSurveyReportValue\(value\)/)
-  assert.match(workspaceSource, /TechnicalFeasibilityChecker notify=\{notify\} surveys=\{canonicalSurveys\}/)
+  assert.doesNotMatch(workspaceSource, /EngineerTechnicalAssessment/)
   assert.match(engineerSource, /Field Survey Utility Evidence/)
   assert.match(engineerSource, /survey\.undergroundUtilities/)
   assert.match(reportGeneratorSource, /photoEvidenceSummary.*Photo Evidence/)
@@ -575,6 +698,25 @@ test('Survey report captures road surface condition and includes it in both repo
   assert.match(surveyorSource, /roadCondition:\s*'Good'/)
   assert.match(surveyorSource, /<span>Road Surface Condition<\/span>/)
   assert.match(workspaceSource, /\['Road Condition', street\.roadCondition \|\| record\.roadCondition\]/)
+})
+
+test('Complaint field surveys omit Road Condition and use the condition-only Done action', () => {
+  const complaintModuleSource = fs.readFileSync(
+    path.resolve('src/portals/components/SurveyorComplaintWorkOrdersModule.jsx'),
+    'utf8',
+  )
+  const surveyorSource = fs.readFileSync(
+    path.resolve('src/portals/components/SurveyorModules.jsx'),
+    'utf8',
+  )
+
+  assert.doesNotMatch(complaintModuleSource, /road-condition|Road Condition/)
+  assert.match(complaintModuleSource, /complaintWorkOrder \/>/)
+  assert.match(complaintModuleSource, /mode="condition"/)
+  assert.match(surveyorSource, /complaintWorkOrder = false/)
+  assert.match(surveyorSource, /!complaintWorkOrder && \(/)
+  assert.match(surveyorSource, /isSavingDraft \? 'Saving…' : 'Done'/)
+  assert.match(surveyorSource, /<span>Road Surface Condition<\/span>/)
 })
 
 test('18. Surveyor utility assessment captures and saves requested fields under the linked survey', () => {

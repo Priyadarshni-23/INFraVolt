@@ -18,6 +18,10 @@ import {
 } from './dbService.js'
 import { createNotification } from './notificationService.js'
 import { assertOperationalSubscriptionAccess } from './subscriptionService.js'
+import { getInfrastructure } from './infrastructureService.js'
+import { getProject } from './projectService.js'
+import { loadWorkflowActor } from './surveyRequestService.js'
+import { isProjectAssetRelationshipValid } from './projectAssetRelationship.js'
 
 /**
  * In-flight operation locks to prevent duplicate workflow operations from rapid repeated clicks or concurrent requests.
@@ -45,6 +49,14 @@ export function resetPendingWorkflowOperations() {
   pendingAssignmentCreations.clear()
   pendingSurveySubmissions.clear()
   pendingSurveyReviews.clear()
+}
+
+export function classifyWorkflowDatabaseError(error, options) {
+  const code = String(error?.code || '')
+  const isDatabaseFailure = error?.name === 'FirebaseError'
+    || ['PERMISSION_DENIED', 'DISCONNECTED', 'NETWORK_ERROR', 'CLIENT_OFFLINE'].includes(code)
+    || code.startsWith('database/')
+  return isDatabaseFailure ? classifyDatabaseError(error, options) : error
 }
 
 /**
@@ -84,6 +96,72 @@ export function requireAuthenticatedUid(user = null) {
     throw error
   }
   return uid.trim()
+}
+
+export async function getApprovedSurveyAssessmentContext(surveyId, currentUser = null) {
+  const cleanSurveyId = String(surveyId || '').trim()
+  if (!cleanSurveyId) throw new Error('Survey ID is required.')
+
+  const actor = await loadWorkflowActor(currentUser, ['engineer'])
+  const surveySnapshot = await get(child(ref(database), `surveys/${cleanSurveyId}`))
+  if (!surveySnapshot.exists()) throw new Error(`Survey '${cleanSurveyId}' was not found.`)
+  const survey = { id: surveySnapshot.key, ...surveySnapshot.val() }
+  const assignmentId = String(survey.assignmentId || '').trim()
+  if (!assignmentId) throw new Error('The survey is not linked to an assignment.')
+
+  const assignmentSnapshot = await get(child(ref(database), `assignments/${assignmentId}`))
+  if (!assignmentSnapshot.exists()) throw new Error('The survey assignment was not found.')
+  const assignment = { id: assignmentSnapshot.key, ...assignmentSnapshot.val() }
+  const assignedEngineerUid = String(assignment.assignedEngineerUid || assignment.assignedByUid || '').trim()
+  if (assignedEngineerUid !== actor.uid) {
+    throw new Error('Only the Engineer who dispatched this survey may complete its technical assessment.')
+  }
+  if (
+    String(survey.status || '').trim().toLowerCase() !== 'approved'
+    || !['completed', 'approved'].includes(String(assignment.status || '').trim().toLowerCase())
+  ) {
+    throw new Error('Technical assessments can only be saved for an Engineer-approved survey.')
+  }
+  if (
+    survey.assetId !== assignment.assetId
+    || survey.surveyorUid !== assignment.surveyorUid
+    || survey.departmentId !== actor.departmentId
+    || assignment.departmentId !== actor.departmentId
+    || (survey.organizationId && survey.organizationId !== actor.organizationId)
+    || (assignment.organizationId && assignment.organizationId !== actor.organizationId)
+  ) {
+    const error = new Error('The approved survey and assignment do not match the authenticated Engineer’s department and organization.')
+    error.code = 'permission-denied'
+    throw error
+  }
+
+  const projectId = String(survey.projectId || assignment.projectId || '').trim()
+  if (survey.projectId && assignment.projectId && survey.projectId !== assignment.projectId) {
+    throw new Error('The approved survey and assignment reference different projects.')
+  }
+  const asset = await getInfrastructure(survey.assetId)
+  if (!asset || asset.departmentId !== actor.departmentId) {
+    const error = new Error('The survey asset does not belong to the authenticated Engineer’s department.')
+    error.code = 'permission-denied'
+    throw error
+  }
+  if (projectId) {
+    const project = await getProject(projectId)
+    if (!isProjectAssetRelationshipValid({
+      project,
+      projectKey: projectId,
+      asset,
+      assetKey: survey.assetId,
+      departmentId: actor.departmentId,
+      organizationId: actor.organizationId,
+    })) {
+      const error = new Error('The linked project and survey asset must share the owning department and have no conflicting asset link.')
+      error.code = 'permission-denied'
+      throw error
+    }
+  }
+
+  return { survey, assignment, actor, projectId }
 }
 
 /**
@@ -138,6 +216,10 @@ export async function createSurveyAssignment(data, currentUser = null) {
 
   const now = Date.now()
   const assignmentId = data.id || generateEntityId('ASG')
+  let databaseTarget = {
+    path: `infrastructure/${data.assetId.trim()}`,
+    resourceLabel: 'infrastructure asset',
+  }
 
   const callerRole = (currentUser?.role || currentUser?.rawRole || '').toLowerCase().replace(/-/g, '_')
   if (callerRole && callerRole !== 'engineer' && callerRole !== 'department' && callerRole !== 'super_admin') {
@@ -178,7 +260,11 @@ export async function createSurveyAssignment(data, currentUser = null) {
 
     // 2. Verify assigned surveyor account role and status
     let verifiedSurveyorName = data.surveyorName || 'Assigned Surveyor'
-    const surveyorSnap = await get(child(ref(database), `users/${data.surveyorUid.trim()}`))
+    databaseTarget = {
+      path: `users/${data.surveyorUid.trim()}`,
+      resourceLabel: 'Field Surveyor profile',
+    }
+    const surveyorSnap = await get(child(ref(database), databaseTarget.path))
     if (!surveyorSnap.exists()) {
       throw new Error(`Surveyor profile for UID '${data.surveyorUid.trim()}' not found in Realtime Database. Assignments require a verified surveyor account.`)
     }
@@ -212,7 +298,11 @@ export async function createSurveyAssignment(data, currentUser = null) {
     let authoritativeAssetOrgId = (asset.organizationId || '').trim()
     if (!authoritativeAssetOrgId && assetDeptId) {
       try {
-        const deptSnap = await get(child(ref(database), `departments/${assetDeptId}`))
+        databaseTarget = {
+          path: `departments/${assetDeptId}`,
+          resourceLabel: 'asset department',
+        }
+        const deptSnap = await get(child(ref(database), databaseTarget.path))
         if (deptSnap.exists()) {
           const deptVal = deptSnap.val()
           if (deptVal?.organizationId) {
@@ -238,22 +328,22 @@ export async function createSurveyAssignment(data, currentUser = null) {
     }
     verifiedSurveyorName = surveyorProfile.name || data.surveyorName || verifiedSurveyorName
 
-    // 3. Duplicate active assignment prevention check
-    try {
-      const existingAsgQuery = query(child(ref(database), 'assignments'), orderByChild('assetId'), equalTo(data.assetId.trim()))
-      const existingSnap = await get(existingAsgQuery)
-      if (existingSnap.exists()) {
-        const activeAsg = snapshotToArray(existingSnap).find(
-          (a) => a.status === 'Assigned' || a.status === 'In progress'
-        )
-        if (activeAsg) {
-          throw new Error(`Asset '${data.assetId.trim()}' already has an active survey assignment (${activeAsg.id} - ${activeAsg.status}).`)
-        }
-      }
-    } catch (err) {
-      if (err.message && err.message.includes('already has an active survey assignment')) {
-        throw err
-      }
+    // 3. Query assignments within the caller's authorized scope before checking duplicates.
+    const assignmentsRef = child(ref(database), 'assignments')
+    const existingAsgQuery = callerRole === 'super_admin'
+      ? query(assignmentsRef, orderByChild('assetId'), equalTo(data.assetId.trim()))
+      : query(assignmentsRef, orderByChild('departmentId'), equalTo(assetDeptId))
+    databaseTarget = {
+      path: 'assignments',
+      resourceLabel: 'survey assignments',
+    }
+    const existingSnap = await get(existingAsgQuery)
+    const activeAsg = snapshotToArray(existingSnap).find(
+      (assignment) => assignment.assetId === data.assetId.trim()
+        && (assignment.status === 'Assigned' || assignment.status === 'In progress'),
+    )
+    if (activeAsg) {
+      throw new Error(`Asset '${data.assetId.trim()}' already has an active survey assignment (${activeAsg.id} - ${activeAsg.status}).`)
     }
 
     const assignmentPayload = {
@@ -269,8 +359,10 @@ export async function createSurveyAssignment(data, currentUser = null) {
       assignee: verifiedSurveyorName,
       assignedByUid,
       assignedByName,
+      assignedEngineerUid: callerRole === 'engineer' ? assignedByUid : '',
       departmentId: asset.departmentId || assetDeptId,
       organizationId: authoritativeAssetOrgId || asset.organizationId || assetDeptId,
+      projectId: asset.projectId || '',
       instructions: data.instructions || '',
       deadline: data.deadline || 'Today, 5:00 PM',
       createdAt: now,
@@ -278,6 +370,10 @@ export async function createSurveyAssignment(data, currentUser = null) {
     }
 
     const targetRef = child(ref(database), `assignments/${assignmentId}`)
+    databaseTarget = {
+      path: `assignments/${assignmentId}`,
+      resourceLabel: 'survey assignment',
+    }
     await update(targetRef, assignmentPayload)
 
     // Append audit log asynchronously
@@ -306,7 +402,7 @@ export async function createSurveyAssignment(data, currentUser = null) {
 
     return assignmentPayload
   } catch (error) {
-    throw classifyDatabaseError(error)
+    throw classifyWorkflowDatabaseError(error, databaseTarget)
   } finally {
     pendingAssignmentCreations.delete(opKey)
   }
@@ -397,6 +493,40 @@ export async function updateAssignmentStatus(assignmentId, status) {
   }
 }
 
+export function getSurveyAssignmentAction(status) {
+  const normalizedStatus = String(status || '').trim().toLowerCase()
+  if (normalizedStatus === 'assigned') return 'start'
+  if (normalizedStatus === 'revision requested') return 'continue'
+  if (normalizedStatus === 'in progress') return 'resume'
+  if (normalizedStatus === 'completed') return 'view'
+  return null
+}
+
+export async function prepareSurveyAssignment(
+  assignment,
+  currentUser = null,
+  statusUpdater = updateAssignmentStatus,
+) {
+  const assignmentId = String(assignment?.id || assignment?.assignmentId || '').trim()
+  if (!assignmentId) throw new Error('Assignment ID is required.')
+
+  const surveyorUid = requireAuthenticatedUid(currentUser)
+  if (assignment?.surveyorUid !== surveyorUid) {
+    throw new Error(`Unauthorized: Assignment '${assignmentId}' is not assigned to this surveyor.`)
+  }
+
+  const action = getSurveyAssignmentAction(assignment?.status)
+  if (!action) {
+    throw new Error(`Assignment '${assignmentId}' cannot be opened in its current status.`)
+  }
+
+  if (action === 'start' || action === 'continue') {
+    await statusUpdater(assignmentId, 'In progress')
+  }
+
+  return { assignmentId, action }
+}
+
 /**
  * Validates assignment ownership, status, and asset correspondence before survey submission (SEC-06).
  *
@@ -438,7 +568,55 @@ function getAssignmentSurveyId(assignmentId) {
   return `SVY-${safeAssignmentId}`
 }
 
+export function toComplaintSurveyAssignment(workOrder) {
+  const coordinates = workOrder?.coordinates || {}
+  const hasCoordinates = ['latitude', 'longitude'].every((key) => (
+    coordinates[key] !== undefined
+    && coordinates[key] !== null
+    && String(coordinates[key]).trim() !== ''
+    && Number.isFinite(Number(coordinates[key]))
+  ))
+  const status = {
+    ASSIGNED_TO_SURVEYOR: 'Assigned',
+    IN_PROGRESS: 'In progress',
+    COMPLETED: 'Completed',
+  }[workOrder?.status] || workOrder?.status || ''
+
+  return {
+    id: String(workOrder?.id || ''),
+    complaintWorkOrder: true,
+    complaintId: String(workOrder?.complaintId || ''),
+    referenceNumber: String(workOrder?.referenceNumber || ''),
+    surveyorUid: String(workOrder?.assignedSurveyorUid || ''),
+    assetId: String(workOrder?.assetId || '').trim(),
+    area: String(workOrder?.address?.area || workOrder?.address?.street || workOrder?.title || '').trim(),
+    address: workOrder?.address || {},
+    coordinates: hasCoordinates ? `${coordinates.latitude}, ${coordinates.longitude}` : '',
+    departmentId: String(workOrder?.departmentId || ''),
+    organizationId: String(workOrder?.organizationId || ''),
+    assignedByUid: String(workOrder?.assignedEngineerUid || workOrder?.createdByUid || ''),
+    status,
+    surveyId: workOrder?.survey?.id || '',
+    survey: workOrder?.survey || null,
+  }
+}
+
 async function getOwnedAssignment(assignmentId, surveyorUid) {
+  if (assignmentId.startsWith('CWO-')) {
+    const workOrderSnap = await get(child(ref(database), `complaint_work_orders/${assignmentId}`))
+    if (!workOrderSnap.exists()) {
+      throw new Error(`Complaint work order '${assignmentId}' was not found.`)
+    }
+    const workOrder = toComplaintSurveyAssignment({
+      id: workOrderSnap.key,
+      ...workOrderSnap.val(),
+    })
+    if (workOrder.surveyorUid !== surveyorUid) {
+      throw new Error(`Unauthorized: Complaint work order '${assignmentId}' is not assigned to this surveyor.`)
+    }
+    return workOrder
+  }
+
   const assignmentSnap = await get(child(ref(database), `assignments/${assignmentId}`))
   if (!assignmentSnap.exists()) {
     throw new Error(`Survey assignment '${assignmentId}' was not found.`)
@@ -451,23 +629,45 @@ async function getOwnedAssignment(assignmentId, surveyorUid) {
 }
 
 async function getSurveyForAssignment(assignmentId, assignment, surveyorUid) {
-  if (assignment.surveyId) {
-    const surveySnap = await get(child(ref(database), `surveys/${assignment.surveyId}`))
-    if (surveySnap.exists()) {
-      const survey = { id: surveySnap.key, ...surveySnap.val() }
-      if (survey.surveyorUid !== surveyorUid || survey.assignmentId !== assignmentId) {
-        throw new Error(`Survey record '${assignment.surveyId}' does not match the authorized assignment.`)
-      }
-      return survey
+  if (assignment.complaintWorkOrder) {
+    if (!assignment.survey) return null
+    const survey = { ...assignment.survey, id: assignment.survey.id || getAssignmentSurveyId(assignmentId) }
+    if (survey.surveyorUid !== surveyorUid || survey.assignmentId !== assignmentId) {
+      throw new Error(`Complaint survey record for '${assignmentId}' does not match the authorized work order.`)
     }
+    return survey
   }
 
+  // Field Surveyors may read the survey collection only through this owner-scoped query.
   const surveysSnap = await get(query(
     child(ref(database), 'surveys'),
     orderByChild('surveyorUid'),
     equalTo(surveyorUid),
   ))
-  return snapshotToArray(surveysSnap).find((survey) => survey.assignmentId === assignmentId) || null
+  const surveys = snapshotToArray(surveysSnap)
+  const linkedSurvey = assignment.surveyId
+    ? surveys.find((survey) => survey.id === assignment.surveyId)
+    : null
+
+  if (linkedSurvey) {
+    if (linkedSurvey.surveyorUid !== surveyorUid || linkedSurvey.assignmentId !== assignmentId) {
+      throw new Error(`Survey record '${assignment.surveyId}' does not match the authorized assignment.`)
+    }
+    return linkedSurvey
+  }
+
+  const assignmentSurvey = surveys.find((survey) => survey.assignmentId === assignmentId)
+  if (assignmentSurvey) return assignmentSurvey
+
+  if (!assignment.surveyId) {
+    const deterministicSurveyId = getAssignmentSurveyId(assignmentId)
+    const conflictingSurvey = surveys.find((survey) => survey.id === deterministicSurveyId)
+    if (conflictingSurvey) {
+      throw new Error(`Survey record '${deterministicSurveyId}' is already linked to a different assignment or surveyor.`)
+    }
+  }
+
+  return null
 }
 
 /**
@@ -520,6 +720,9 @@ export async function saveFieldSurveyDraft(assignmentId, sectionData = {}, curre
     if (assignment.status && !permittedStatuses.includes(assignment.status)) {
       throw new Error(`Assignment '${cleanAssignmentId}' is '${assignment.status}' and cannot be edited as a draft.`)
     }
+    if (assignment.complaintWorkOrder && assignment.status !== 'In progress') {
+      throw new Error('Start the complaint work order before saving field survey details.')
+    }
 
     const existing = await getSurveyForAssignment(cleanAssignmentId, assignment, surveyorUid)
     if (existing?.status === 'Approved' || existing?.status === 'Submitted') {
@@ -527,10 +730,7 @@ export async function saveFieldSurveyDraft(assignmentId, sectionData = {}, curre
     }
 
     const surveyId = existing?.id || assignment.surveyId || getAssignmentSurveyId(cleanAssignmentId)
-    const existingSnap = existing ? null : await get(child(ref(database), `surveys/${surveyId}`))
-    const linkedSurvey = existing || (existingSnap?.exists()
-      ? { id: existingSnap.key, ...existingSnap.val() }
-      : null)
+    const linkedSurvey = existing
     if (linkedSurvey && (linkedSurvey.surveyorUid !== surveyorUid || linkedSurvey.assignmentId !== cleanAssignmentId)) {
       throw new Error(`Survey record '${surveyId}' is already linked to a different assignment or surveyor.`)
     }
@@ -548,6 +748,13 @@ export async function saveFieldSurveyDraft(assignmentId, sectionData = {}, curre
       status: 'Draft',
       createdAt: linkedSurvey?.createdAt || now,
       updatedAt: now,
+      ...(assignment.complaintWorkOrder
+        ? {
+            workOrderId: cleanAssignmentId,
+            complaintId: assignment.complaintId,
+            referenceNumber: assignment.referenceNumber,
+          }
+        : {}),
     }
     delete payload.departmentId
     delete payload.organizationId
@@ -562,13 +769,23 @@ export async function saveFieldSurveyDraft(assignmentId, sectionData = {}, curre
     delete payload.reviewerName
     delete payload.reviewDate
 
-    await multiPathUpdate({
-      [`surveys/${surveyId}`]: payload,
-      [`assignments/${cleanAssignmentId}/surveyId`]: surveyId,
-      [`assignments/${cleanAssignmentId}/status`]: 'In progress',
-      [`assignments/${cleanAssignmentId}/updatedAt`]: now,
-    })
-    const savedSnap = await get(child(ref(database), `surveys/${surveyId}`))
+    if (assignment.complaintWorkOrder) {
+      await multiPathUpdate({
+        [`complaint_work_orders/${cleanAssignmentId}/survey`]: payload,
+        [`complaint_work_orders/${cleanAssignmentId}/updatedAt`]: now,
+      })
+    } else {
+      await multiPathUpdate({
+        [`surveys/${surveyId}`]: payload,
+        [`assignments/${cleanAssignmentId}/surveyId`]: surveyId,
+        [`assignments/${cleanAssignmentId}/status`]: 'In progress',
+        [`assignments/${cleanAssignmentId}/updatedAt`]: now,
+      })
+    }
+    const savedPath = assignment.complaintWorkOrder
+      ? `complaint_work_orders/${cleanAssignmentId}/survey`
+      : `surveys/${surveyId}`
+    const savedSnap = await get(child(ref(database), savedPath))
     if (!savedSnap.exists()) {
       throw new Error(`Firebase acknowledged the draft update but did not return survey '${surveyId}' when read back.`)
     }
@@ -602,18 +819,18 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
   }
   const surveyorName = currentUser?.displayName || currentUser?.name || auth?.currentUser?.displayName || 'Field Surveyor'
 
-  if (!surveyData.assetId || !surveyData.assetId.trim()) {
+  const assignmentId = typeof surveyData.assignmentId === 'string' ? surveyData.assignmentId.trim() : ''
+  if ((!surveyData.assetId || !surveyData.assetId.trim()) && !assignmentId.startsWith('CWO-')) {
     throw new Error('Asset ID is required to submit a survey.')
   }
   if (!surveyData.area || !surveyData.area.trim()) {
     throw new Error('Survey area is required.')
   }
-  if (!surveyData.assignmentId || typeof surveyData.assignmentId !== 'string' || !surveyData.assignmentId.trim()) {
+  if (!assignmentId) {
     throw new Error('An assigned survey assignment is required to submit a survey.')
   }
 
   const now = Date.now()
-  const assignmentId = surveyData.assignmentId.trim()
 
   const opKey = `${surveyorUid}:${assignmentId}`
   if (surveyData.assignment) {
@@ -631,7 +848,13 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
 
   try {
     const assignment = await getOwnedAssignment(assignmentId, surveyorUid)
+    if (!assignment.assetId && !assignment.complaintWorkOrder) {
+      throw new Error('Asset ID is required to submit a survey.')
+    }
     validateAssignmentBeforeSubmission(surveyData, surveyorUid, assignment)
+    if (assignment.complaintWorkOrder && String(surveyData.observations || '').trim().length < 3) {
+      throw new Error('Add at least 3 characters of field observations before submitting the complaint survey.')
+    }
     const existing = await getSurveyForAssignment(assignmentId, assignment, surveyorUid)
     if (existing?.status === 'Approved' || existing?.status === 'Submitted') {
       throw new Error(`Survey '${existing.id}' has already been submitted and cannot be submitted again.`)
@@ -658,8 +881,11 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
     ...reportData,
     id: surveyId,
     assignmentId,
-    assetId: assignment.assetId,
-    name: `${assignment.area || surveyData.area.trim()} · ${reportData.assetType || 'Pole'} ${assignment.assetId}`,
+    assetId: assignment.assetId || '',
+    projectId: assignment.projectId || '',
+    name: assignment.complaintWorkOrder
+      ? `${assignment.referenceNumber || assignment.complaintId} · Complaint field survey`
+      : `${assignment.area || surveyData.area.trim()} · ${reportData.assetType || 'Pole'} ${assignment.assetId}`,
     area: assignment.area || surveyData.area.trim(),
     type: reportData.assetType || 'Pole',
     priority: reportData.risk || 'Medium',
@@ -674,6 +900,7 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
     surveyorName,
     assignee: surveyorName,
     assignedByUid: assignment.assignedByUid || null,
+    assignedEngineerUid: assignment.assignedEngineerUid || assignment.assignedByUid || null,
     coordinates: reportData.coordinates || '',
     detail: structuredDetail,
     poleMaterial: reportData.poleMaterial || 'Concrete',
@@ -690,6 +917,13 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
     submittedAt: now,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
+    ...(assignment.complaintWorkOrder
+      ? {
+          workOrderId: assignmentId,
+          complaintId: assignment.complaintId,
+          referenceNumber: assignment.referenceNumber,
+        }
+      : {}),
   }
   if (!assignment.departmentId && !assignment.organizationId) {
     delete surveyPayload.departmentId
@@ -699,25 +933,37 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
   const logRef = push(child(ref(database), 'audit_logs'))
   const logId = logRef.key
 
-  const pathUpdates = {
-    [`surveys/${surveyId}`]: surveyPayload,
-    [`assignments/${assignmentId}/status`]: 'Submitted',
-    [`assignments/${assignmentId}/surveyId`]: surveyId,
-    [`assignments/${assignmentId}/updatedAt`]: now,
-    [`audit_logs/${logId}`]: {
-      id: logId,
-      action: 'SURVEY_SUBMITTED',
-      targetId: surveyId,
-      targetType: 'surveys',
-      details: `Survey ${surveyId} submitted by ${surveyorName} for asset ${surveyPayload.assetId}`,
-      actorUid: surveyorUid,
-      actorName: surveyorName,
-      actorRole: 'field_surveyor',
-      status: 'Completed',
-      timestamp: now,
-      createdAt: now,
-    },
+  const auditLog = {
+    id: logId,
+    action: assignment.complaintWorkOrder ? 'COMPLAINT_FIELD_SURVEY_SUBMITTED' : 'SURVEY_SUBMITTED',
+    targetId: assignment.complaintWorkOrder ? assignmentId : surveyId,
+    targetType: assignment.complaintWorkOrder ? 'complaint_work_orders' : 'surveys',
+    details: `Survey ${surveyId} submitted by ${surveyorName}${assignment.complaintWorkOrder
+      ? ` for complaint ${assignment.referenceNumber || assignment.complaintId}`
+      : ` for asset ${surveyPayload.assetId}`}`,
+    actorUid: surveyorUid,
+    actorName: surveyorName,
+    actorRole: 'field_surveyor',
+    status: 'Completed',
+    timestamp: now,
+    createdAt: now,
   }
+  const pathUpdates = assignment.complaintWorkOrder
+    ? {
+        [`complaint_work_orders/${assignmentId}/survey`]: surveyPayload,
+        [`complaint_work_orders/${assignmentId}/status`]: 'COMPLETED',
+        [`complaint_work_orders/${assignmentId}/completionRemarks`]: String(surveyPayload.observations || '').trim(),
+        [`complaint_work_orders/${assignmentId}/completedAt`]: now,
+        [`complaint_work_orders/${assignmentId}/updatedAt`]: now,
+        [`audit_logs/${logId}`]: auditLog,
+      }
+    : {
+        [`surveys/${surveyId}`]: surveyPayload,
+        [`assignments/${assignmentId}/status`]: 'Submitted',
+        [`assignments/${assignmentId}/surveyId`]: surveyId,
+        [`assignments/${assignmentId}/updatedAt`]: now,
+        [`audit_logs/${logId}`]: auditLog,
+      }
 
   await multiPathUpdate(pathUpdates)
 
@@ -726,12 +972,14 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
     if (assignedByUid) {
       createNotification({
         recipientUid: assignedByUid,
-        title: 'Survey Submitted for Review',
-        message: `Field survey ${surveyId} submitted by ${surveyorName} for asset ${surveyPayload.assetId}.`,
+        title: assignment.complaintWorkOrder ? 'Complaint Field Survey Completed' : 'Survey Submitted for Review',
+        message: assignment.complaintWorkOrder
+          ? `Field survey for complaint ${assignment.referenceNumber || assignment.complaintId} was completed by ${surveyorName}.`
+          : `Field survey ${surveyId} submitted by ${surveyorName} for asset ${surveyPayload.assetId}.`,
         type: 'survey_submitted',
         relatedEntityType: 'survey',
         relatedEntityId: surveyId,
-        actionUrl: '/engineer',
+        actionUrl: assignment.complaintWorkOrder ? '/department' : '/engineer',
       }, currentUser).catch((e) => console.warn('[workflowService] Notification dispatch skipped:', e?.message))
     }
 
@@ -764,14 +1012,28 @@ export async function submitFieldSurvey(surveyData, currentUser = null) {
  * @param {string|null} [surveyorUid] - Optional filter for field surveyor.
  * @returns {() => void} Teardown unsubscribe function.
  */
-export function subscribeSurveys(onData, onError, surveyorUid = null) {
+export function subscribeSurveys(onData, onError, filter = null) {
   assertDatabase()
   const surveysRef = child(ref(database), 'surveys')
-
-  // SEC-03: Query-scoped subscription matching RTDB security rule
+  const options = typeof filter === 'string'
+    ? { surveyorUid: filter }
+    : filter || {}
+  const surveyorUid = String(options.surveyorUid || '').trim()
+  const departmentId = String(options.departmentId || '').trim()
   const q = surveyorUid
     ? query(surveysRef, orderByChild('surveyorUid'), equalTo(surveyorUid))
-    : surveysRef
+    : departmentId
+      ? query(surveysRef, orderByChild('departmentId'), equalTo(departmentId))
+      : options.isSuperAdmin
+        ? surveysRef
+        : null
+
+  if (!q) {
+    const error = new Error('A surveyor, department, or administrative filter is required to load surveys.')
+    error.code = 'permission-denied'
+    if (onError) onError(error)
+    return () => {}
+  }
 
   const unsubscribe = onValue(
     q,
@@ -798,6 +1060,8 @@ export function subscribeSurveys(onData, onError, surveyorUid = null) {
  * @param {string} reviewData.status - 'Approved' | 'Revision Requested'.
  * @param {string} [reviewData.remarks] - Review comments.
  * @param {string} [reviewData.assignmentId] - Corresponding assignment ID.
+ * @param {string} [reviewData.departmentId] - Owning department ID for scoped approval history.
+ * @param {string} [reviewData.organizationId] - Owning organization ID for scoped approval history.
  * @param {Object} [currentUser] - Authenticated reviewing engineer.
  * @returns {Promise<Object>} Updated status details.
  */
@@ -851,6 +1115,8 @@ export async function reviewSurvey(surveyId, reviewData, currentUser = null) {
         reviewerUid,
         target: surveyId,
         targetType: 'survey',
+        ...(reviewData.departmentId ? { departmentId: reviewData.departmentId } : {}),
+        ...(reviewData.organizationId ? { organizationId: reviewData.organizationId } : {}),
         outcome: status,
         remarks: reviewRemarks || (status === 'Approved' ? 'Field survey verified and approved against standards.' : 'Corrections requested.'),
         badge: status,

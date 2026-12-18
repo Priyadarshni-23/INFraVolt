@@ -20,9 +20,22 @@ function cleanEnv(val) {
   return cleaned
 }
 
-const metaEnv = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {}
+const viteMetaEnv = {
+  VITE_FIREBASE_API_KEY: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_API_KEY : undefined,
+  VITE_FIREBASE_AUTH_DOMAIN: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN : undefined,
+  VITE_FIREBASE_DATABASE_URL: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_DATABASE_URL : undefined,
+  VITE_FIREBASE_PROJECT_ID: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_PROJECT_ID : undefined,
+  VITE_FIREBASE_STORAGE_BUCKET: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET : undefined,
+  VITE_FIREBASE_MESSAGING_SENDER_ID: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID : undefined,
+  VITE_FIREBASE_APP_ID: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_APP_ID : undefined,
+  VITE_FIREBASE_APPCHECK_SITE_KEY: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_APPCHECK_SITE_KEY : undefined,
+  VITE_FIREBASE_APPCHECK_PROVIDER: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_APPCHECK_PROVIDER : undefined,
+  VITE_USE_FIREBASE_EMULATORS: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_USE_FIREBASE_EMULATORS : undefined,
+  VITE_FIREBASE_FUNCTIONS_REGION: typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_FUNCTIONS_REGION : undefined,
+  DEV: typeof import.meta !== 'undefined' ? import.meta.env?.DEV : false,
+}
 const processEnv = (typeof globalThis !== 'undefined' && globalThis.process?.env) ? globalThis.process.env : {}
-const getEnvVal = (key) => metaEnv[key] || processEnv[key]
+const getEnvVal = (key) => viteMetaEnv[key] || processEnv[key]
 
 const configValues = {
   apiKey: cleanEnv(getEnvVal('VITE_FIREBASE_API_KEY') || runtimeFirebaseConfig.apiKey || getEnvVal('FIREBASE_API_KEY')),
@@ -43,11 +56,11 @@ export const firebaseApp = firebaseConfigured
   ? getApps()[0] || initializeApp(config)
   : null
 const appCheckSiteKey = cleanEnv(getEnvVal('VITE_FIREBASE_APPCHECK_SITE_KEY')) || ''
-const useEmulators = getEnvVal('VITE_USE_FIREBASE_EMULATORS') === 'true'
-const isLocalDevelopment = Boolean(metaEnv.DEV)
-  || (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname))
-const appCheckDebugSetting = getEnvVal('VITE_FIREBASE_APPCHECK_DEBUG')
-const appCheckDebugTokenVal = cleanEnv(getEnvVal('VITE_FIREBASE_APPCHECK_DEBUG_TOKEN'))
+export const useEmulators = getEnvVal('VITE_USE_FIREBASE_EMULATORS') === 'true'
+const isLocalDevelopment = Boolean(viteMetaEnv.DEV)
+  && (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname))
+const appCheckDebugSetting = import.meta.env?.DEV ? import.meta.env?.VITE_FIREBASE_APPCHECK_DEBUG : undefined
+const appCheckDebugTokenVal = import.meta.env?.DEV ? cleanEnv(import.meta.env?.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN) : undefined
 const useAppCheckDebugProvider = isLocalDevelopment
   && !useEmulators
   && (Boolean(appCheckDebugTokenVal) || appCheckDebugSetting === 'true' || (typeof window !== 'undefined' && Boolean(window.FIREBASE_APPCHECK_DEBUG_TOKEN)))

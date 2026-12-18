@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../contexts/useAuth.js'
 import {
+  getSurveyAssignmentAction,
   loadFieldSurveyDraft,
   saveFieldSurveyDraft,
   submitFieldSurvey,
@@ -111,16 +112,21 @@ function useSurveyDraft(assignmentId) {
 export function SurveyorStreetDetailsView({
   notify,
   assignmentId = '',
+  complaintWorkOrder = false,
   assignmentOptions = [],
   assignmentsLoading = false,
   assignmentsError = null,
   onAssignmentSelect,
 }) {
-  const { survey, isLoading, error: loadError, save } = useSurveyDraft(assignmentId)
+  const { assignment, survey, isLoading, error: loadError, save } = useSurveyDraft(assignmentId)
   const [editedForm, setEditedForm] = useState(null)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
-  const form = editedForm || restoreStreetDetailsForm(survey, DEFAULT_STREET_FORM)
+  const form = editedForm || restoreStreetDetailsForm(survey, {
+    ...DEFAULT_STREET_FORM,
+    name: assignment?.address?.street || assignment?.area || DEFAULT_STREET_FORM.name,
+    ward: assignment?.address?.area || DEFAULT_STREET_FORM.ward,
+  })
   const streets = survey?.streetDetails
     ? [{ ...survey.streetDetails, id: survey.id, assetsCount: 0 }]
     : []
@@ -130,7 +136,10 @@ export function SurveyorStreetDetailsView({
     setIsSaving(true)
     setError('')
     try {
-      const saved = await persistStreetDetails({ assignmentId, form, save })
+      const streetForm = complaintWorkOrder
+        ? Object.fromEntries(Object.entries(form).filter(([key]) => !['roadCondition', 'roadConditionSource'].includes(key)))
+        : form
+      const saved = await persistStreetDetails({ assignmentId, form: streetForm, save })
       setEditedForm({ ...saved.streetDetails })
       notify?.(`Street details for ${saved.streetDetails.name} saved to Firebase.`)
     } catch (saveError) {
@@ -217,15 +226,17 @@ export function SurveyorStreetDetailsView({
                 <option value="Narrow Lane / Heritage Alley">Narrow Lane / Heritage Alley</option>
               </select>
             </label>
-            <label className="form-field">
-              <span>Road Surface Condition</span>
-              <select value={form.roadCondition || 'Good'} onChange={(e) => setEditedForm({ ...form, roadCondition: e.target.value })}>
-                <option value="Good">Good</option>
-                <option value="Fair">Fair</option>
-                <option value="Poor">Poor</option>
-                <option value="Damaged">Damaged</option>
-              </select>
-            </label>
+            {!complaintWorkOrder && (
+              <label className="form-field">
+                <span>Road Surface Condition</span>
+                <select value={form.roadCondition || 'Good'} onChange={(e) => setEditedForm({ ...form, roadCondition: e.target.value })}>
+                  <option value="Good">Good</option>
+                  <option value="Fair">Fair</option>
+                  <option value="Poor">Poor</option>
+                  <option value="Damaged">Damaged</option>
+                </select>
+              </label>
+            )}
             <label className="form-field">
               <span>Carriageway Width (meters)</span>
               <input value={form.width} onChange={(e) => setEditedForm({ ...form, width: e.target.value })} placeholder="e.g. 18m" />
@@ -254,7 +265,7 @@ export function SurveyorStreetDetailsView({
                 <tr>
                   <th>Street</th>
                   <th>Road Type</th>
-                  <th>Road Condition</th>
+                  {!complaintWorkOrder && <th>Road Condition</th>}
                   <th>Width</th>
                   <th>Traffic</th>
                   <th>Overhead Congestion</th>
@@ -263,7 +274,7 @@ export function SurveyorStreetDetailsView({
               <tbody>
                 {streets.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--text-muted)' }}>
+                    <td colSpan={complaintWorkOrder ? 5 : 6} style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--text-muted)' }}>
                       No street infrastructure survey details recorded yet.
                     </td>
                   </tr>
@@ -272,7 +283,7 @@ export function SurveyorStreetDetailsView({
                     <tr key={st.id}>
                       <td><b>{st.name}</b><br /><small style={{ color: 'var(--text-muted)' }}>{st.ward}</small></td>
                       <td>{st.roadType}</td>
-                      <td>{st.roadCondition || 'Not recorded'}</td>
+                      {!complaintWorkOrder && <td>{st.roadCondition || 'Not recorded'}</td>}
                       <td>{st.width}</td>
                       <td>{st.traffic}</td>
                       <td><span className={`status-pill ${st.overheadCongestion?.includes('Severe') ? 'red' : 'amber'}`}><i /> {st.overheadCongestion}</span></td>
@@ -290,14 +301,14 @@ export function SurveyorStreetDetailsView({
 
 // 2. GPS Location Workspace
 export function SurveyorGpsView({ notify, assignmentId = '' }) {
-  const { survey, isLoading, error: loadError, save } = useSurveyDraft(assignmentId)
+  const { assignment, survey, isLoading, error: loadError, save } = useSurveyDraft(assignmentId)
   const [coordsOverride, setCoordsOverride] = useState(null)
   const [accuracyOverride, setAccuracyOverride] = useState(null)
   const [gpsStatusOverride, setGpsStatusOverride] = useState('')
   const [isLocating, setIsLocating] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
-  const coords = coordsOverride ?? survey?.coordinates ?? ''
+  const coords = coordsOverride ?? survey?.coordinates ?? assignment?.coordinates ?? ''
   const accuracy = accuracyOverride ?? survey?.gpsAccuracy ?? '—'
   const gpsStatus = gpsStatusOverride || (survey?.coordinates ? 'Saved GPS Location' : 'Ready to capture')
 
@@ -699,9 +710,13 @@ export function SurveyorSubmissionView({
   onNavigate,
   subscription = null,
   subscriptionAccess = null,
+  mode = 'submission',
 }) {
   const { user, assignment, survey, isLoading, error: loadError, save } = useSurveyDraft(assignmentId)
+  const isConditionAssessment = mode === 'condition'
   const isReadOnly = Boolean(subscriptionAccess?.isReadOnly)
+  const isCompletedAssignment = getSurveyAssignmentAction(assignment?.status) === 'view'
+  const isAssignmentReadOnly = isLoading || Boolean(loadError) || isCompletedAssignment
   const [editedDraft, setEditedDraft] = useState(null)
   const [submitted, setSubmitted] = useState(false)
   const [lastSubmittedId, setLastSubmittedId] = useState('')
@@ -715,13 +730,16 @@ export function SurveyorSubmissionView({
     area: survey?.area || assignment?.area || '',
     instructions: survey?.instructions || assignment?.instructions || '',
   }
+  const isComplaintWorkOrder = Boolean(assignment?.complaintWorkOrder)
   const draft = { ...initialDraft, ...(editedDraft || {}) }
 
   const updateField = (key, val) => {
+    if (isAssignmentReadOnly) return
     setEditedDraft((current) => ({ ...(current || {}), [key]: val }))
   }
 
   const handleSaveDraft = async () => {
+    if (isAssignmentReadOnly) return
     setIsSavingDraft(true)
     setSubmissionError('')
     try {
@@ -738,6 +756,7 @@ export function SurveyorSubmissionView({
   }
 
   const handleUrgentHazard = async () => {
+    if (isAssignmentReadOnly) return
     const updatedDraft = { ...draft, safetyConcernFlag: true }
     setEditedDraft((current) => ({ ...(current || {}), safetyConcernFlag: true }))
     setIsSavingDraft(true)
@@ -757,12 +776,29 @@ export function SurveyorSubmissionView({
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (isConditionAssessment) {
+      await handleSaveDraft()
+      return
+    }
+    if (isCompletedAssignment) {
+      notify?.('Completed surveys are read-only.')
+      return
+    }
+    if (isAssignmentReadOnly) return
     if (isReadOnly) {
       notify?.('Survey submission unavailable in review mode: Organization subscription is awaiting administrative activation.')
       return
     }
-    if (!draft.assetId || !draft.area) {
-      notify?.('Please complete required fields: Asset ID and Area.')
+    if ((!draft.assetId && !isComplaintWorkOrder) || !draft.area) {
+      notify?.(isComplaintWorkOrder
+        ? 'Please complete the required Area / Street Name.'
+        : 'Please complete required fields: Asset ID and Area.')
+      return
+    }
+    if (isComplaintWorkOrder && String(draft.observations || '').trim().length < 3) {
+      const message = 'Add at least 3 characters of field observations before submitting the complaint survey.'
+      setSubmissionError(message)
+      notify?.(message)
       return
     }
 
@@ -788,11 +824,13 @@ export function SurveyorSubmissionView({
     <div className="dashboard-stack">
       <div className="panel-heading" style={{ marginBottom: 0 }}>
         <div>
-          <div className="eyebrow">FIELD SURVEY SUBMISSION PROTOCOL</div>
+          <div className="eyebrow">{isConditionAssessment ? 'CONDITION ASSESSMENT' : 'FIELD SURVEY SUBMISSION PROTOCOL'}</div>
           <h2 style={{ fontFamily: 'var(--serif-font)', fontSize: '26px', color: 'var(--text-heading)', margin: '4px 0 0' }}>
-            Comprehensive Field Survey Submission
+            {isConditionAssessment ? 'Condition Assessment' : 'Comprehensive Field Survey Submission'}
           </h2>
-          <p>Collect street context, asset condition, underground indicators, and tree clearances in one structured report.</p>
+          <p>{isConditionAssessment
+            ? 'Record and save the condition assessment without submitting the overall survey.'
+            : 'Collect street context, asset condition, underground indicators, and tree clearances in one structured report.'}</p>
         </div>
       </div>
 
@@ -814,6 +852,12 @@ export function SurveyorSubmissionView({
       {!isLoading && loadError && (
         <div className="detail-note" style={{ color: '#b91c1c', borderLeftColor: '#ef4444' }}>
           {loadError}
+        </div>
+      )}
+      {!isLoading && !loadError && isCompletedAssignment && (
+        <div className="detail-note" role="status">
+          This completed assignment is view-only. Existing survey data has not been changed.
+          {!survey && ' No saved survey record was found for this assignment.'}
         </div>
       )}
 
@@ -845,16 +889,29 @@ export function SurveyorSubmissionView({
               </div>
               <div className="form-grid">
                 <label className="form-field">
-                  <span>Asset ID <i>Required</i></span>
-                  <input required placeholder="e.g. Asset identifier" value={draft.assetId || ''} onChange={(e) => updateField('assetId', e.target.value)} />
+                  <span>
+                    {isComplaintWorkOrder ? 'Linked Asset ID (optional)' : 'Asset ID'}
+                    {!isComplaintWorkOrder && <i> Required</i>}
+                  </span>
+                  {isComplaintWorkOrder && !assignment?.assetId ? (
+                    <span className="detail-note">No registered asset is linked to this complaint; the survey will be saved against its complaint reference.</span>
+                  ) : (
+                    <input
+                      required={!isComplaintWorkOrder}
+                      disabled={isAssignmentReadOnly || isComplaintWorkOrder}
+                      placeholder="e.g. Asset identifier"
+                      value={draft.assetId || ''}
+                      onChange={(e) => updateField('assetId', e.target.value)}
+                    />
+                  )}
                 </label>
                 <label className="form-field">
                   <span>Area / Street Name <i>Required</i></span>
-                  <input required placeholder="e.g. Area or Street name" value={draft.area || ''} onChange={(e) => updateField('area', e.target.value)} />
+                  <input required disabled={isAssignmentReadOnly} placeholder="e.g. Area or Street name" value={draft.area || ''} onChange={(e) => updateField('area', e.target.value)} />
                 </label>
                 <label className="form-field">
                   <span>Infrastructure Type</span>
-                  <select value={draft.assetType || 'Pole'} onChange={(e) => updateField('assetType', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.assetType || 'Pole'} onChange={(e) => updateField('assetType', e.target.value)}>
                     <option value="Pole">Overhead Pole (11 kV / 33 kV)</option>
                     <option value="Transformer">Distribution Transformer Substation</option>
                     <option value="Electrical line">Feeder Conductor Span</option>
@@ -863,7 +920,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>GPS Coordinates</span>
-                  <input placeholder="e.g. 18.5204, 73.8567" value={draft.coordinates || ''} onChange={(e) => updateField('coordinates', e.target.value)} />
+                  <input disabled={isAssignmentReadOnly} placeholder="e.g. 18.5204, 73.8567" value={draft.coordinates || ''} onChange={(e) => updateField('coordinates', e.target.value)} />
                 </label>
               </div>
             </section>
@@ -879,7 +936,7 @@ export function SurveyorSubmissionView({
               <div className="form-grid">
                 <label className="form-field">
                   <span>Pole Material</span>
-                  <select value={draft.poleMaterial || 'Concrete'} onChange={(e) => updateField('poleMaterial', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.poleMaterial || 'Concrete'} onChange={(e) => updateField('poleMaterial', e.target.value)}>
                     <option value="Concrete">Reinforced Cement Concrete (RCC / PSC)</option>
                     <option value="Steel">Tubular Steel / Swaged Pole</option>
                     <option value="Lattice">Steel Lattice Tower</option>
@@ -888,7 +945,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Pole Lean / Tilt Angle</span>
-                  <select value={draft.poleTilt || 'None'} onChange={(e) => updateField('poleTilt', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.poleTilt || 'None'} onChange={(e) => updateField('poleTilt', e.target.value)}>
                     <option value="None">Vertical / Sound (&lt; 3°)</option>
                     <option value="Moderate">Moderate Tilt (3° – 8°)</option>
                     <option value="Severe">Severe Tilt (&gt; 10° towards roadway)</option>
@@ -896,7 +953,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Foundation Plinth Integrity</span>
-                  <select value={draft.foundation || 'Intact'} onChange={(e) => updateField('foundation', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.foundation || 'Intact'} onChange={(e) => updateField('foundation', e.target.value)}>
                     <option value="Intact">Intact / No visible cracks</option>
                     <option value="Cracked">Cracks observed near base</option>
                     <option value="Exposed">Foundation soil eroded / Exposed</option>
@@ -904,7 +961,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Base Corrosion / Spalling</span>
-                  <select value={draft.corrosion || 'None'} onChange={(e) => updateField('corrosion', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.corrosion || 'None'} onChange={(e) => updateField('corrosion', e.target.value)}>
                     <option value="None">None / Painted</option>
                     <option value="Surface">Surface rust</option>
                     <option value="Severe">Severe exfoliation corrosion</option>
@@ -924,7 +981,7 @@ export function SurveyorSubmissionView({
               <div className="form-grid">
                 <label className="form-field">
                   <span>Conductor Type</span>
-                  <select value={draft.conductorType || 'Bare'} onChange={(e) => updateField('conductorType', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.conductorType || 'Bare'} onChange={(e) => updateField('conductorType', e.target.value)}>
                     <option value="Bare">Bare Aluminum (ACSR / AAAC)</option>
                     <option value="ABC">Aerial Bundled Cable (ABC)</option>
                     <option value="Covered">Covered Conductor (Tree-wire)</option>
@@ -932,7 +989,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Tree Encroachment Clearance</span>
-                  <select value={draft.treeClearance || 'Sufficient'} onChange={(e) => updateField('treeClearance', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.treeClearance || 'Sufficient'} onChange={(e) => updateField('treeClearance', e.target.value)}>
                     <option value="Sufficient">Clear (&gt; 2.5 meters clearance)</option>
                     <option value="Near">Branches within 1.0m of line</option>
                     <option value="Touching">Branches touching conductors (Urgent Trimming)</option>
@@ -940,7 +997,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Waterlogging / Flood Risk at Site</span>
-                  <select value={draft.waterlogging || 'None'} onChange={(e) => updateField('waterlogging', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.waterlogging || 'None'} onChange={(e) => updateField('waterlogging', e.target.value)}>
                     <option value="None">None / Well drained</option>
                     <option value="Ankle">Seasonal water accumulation (&lt; 15cm)</option>
                     <option value="Severe">Severe flood prone (&gt; 30cm waterlogging)</option>
@@ -948,7 +1005,7 @@ export function SurveyorSubmissionView({
                 </label>
                 <label className="form-field">
                   <span>Reported Field Risk Level</span>
-                  <select value={draft.risk || 'Medium'} onChange={(e) => updateField('risk', e.target.value)}>
+                  <select disabled={isAssignmentReadOnly} value={draft.risk || 'Medium'} onChange={(e) => updateField('risk', e.target.value)}>
                     <option value="Low">Low Risk</option>
                     <option value="Medium">Medium Risk</option>
                     <option value="High">High Risk</option>
@@ -956,8 +1013,18 @@ export function SurveyorSubmissionView({
                   </select>
                 </label>
                 <label className="form-field full-width">
-                  <span>Field Observations & Urgent Safety Concerns</span>
-                  <textarea rows={3} placeholder="Describe immediate safety issues, public exposure, or defects..." value={draft.observations || ''} onChange={(e) => updateField('observations', e.target.value)} />
+                  <span>
+                    Field Observations & Urgent Safety Concerns
+                    {isComplaintWorkOrder && <i> Required for complaint completion</i>}
+                  </span>
+                  <textarea
+                    disabled={isAssignmentReadOnly}
+                    rows={3}
+                    minLength={isComplaintWorkOrder ? 3 : undefined}
+                    placeholder="Describe inspection findings, action taken, and any remaining work..."
+                    value={draft.observations || ''}
+                    onChange={(e) => updateField('observations', e.target.value)}
+                  />
                 </label>
               </div>
             </section>
@@ -969,18 +1036,31 @@ export function SurveyorSubmissionView({
             )}
 
             <div className="form-actions">
-              <span className="draft-status"><i /> Draft data is saved to Firebase when you save</span>
-              <button type="button" className="secondary-button" onClick={handleSaveDraft} disabled={isSavingDraft || isSubmitting || isLoading || !assignmentId}>
-                {isSavingDraft ? 'Saving…' : 'Save Draft'}
-              </button>
-              <button
-                type="submit"
-                className="primary-button"
-                disabled={isSubmitting || isSavingDraft || isLoading || isReadOnly || !assignmentId}
-                title={isReadOnly ? 'Survey transmission paused: Organization subscription is in review mode awaiting administrative activation.' : 'Submit survey report'}
-              >
-                <Send size={16} /> {isSubmitting ? 'Transmitting…' : isReadOnly ? 'Submission Paused (Review Mode)' : 'Submit Survey Report'}
-              </button>
+              <span className="draft-status"><i /> {isCompletedAssignment ? 'Completed assignment is view-only' : 'Draft data is saved to Firebase when you save'}</span>
+              {isConditionAssessment ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleSaveDraft}
+                  disabled={isSavingDraft || isSubmitting || isAssignmentReadOnly || !assignmentId}
+                >
+                  <CheckCircle2 size={16} /> {isSavingDraft ? 'Saving…' : 'Done'}
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="secondary-button" onClick={handleSaveDraft} disabled={isSavingDraft || isSubmitting || isAssignmentReadOnly || !assignmentId}>
+                    {isSavingDraft ? 'Saving…' : 'Save Draft'}
+                  </button>
+                  <button
+                    type="submit"
+                    className="primary-button"
+                    disabled={isSubmitting || isSavingDraft || isAssignmentReadOnly || isReadOnly || !assignmentId}
+                    title={isCompletedAssignment ? 'Completed surveys are read-only.' : isReadOnly ? 'Survey transmission paused: Organization subscription is in review mode awaiting administrative activation.' : 'Submit survey report'}
+                  >
+                    <Send size={16} /> {isSubmitting ? 'Transmitting…' : isCompletedAssignment ? 'Completed (View Only)' : isReadOnly ? 'Submission Paused (Review Mode)' : 'Submit Survey Report'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1000,7 +1080,7 @@ export function SurveyorSubmissionView({
                 className="urgent-button"
                 style={{ width: '100%', marginTop: '16px' }}
                 onClick={handleUrgentHazard}
-                disabled={isSavingDraft || isLoading || !assignmentId}
+                disabled={isSavingDraft || isAssignmentReadOnly || !assignmentId}
               >
                 <AlertTriangle size={16} /> {isSavingDraft && draft.safetyConcernFlag ? 'Saving Safety Concern…' : 'Flag Urgent Life Hazard'}
               </button>
@@ -1012,7 +1092,7 @@ export function SurveyorSubmissionView({
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '14px' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '8px', color: draft.assetId ? '#16a34a' : 'var(--text-muted)' }}>
-                  <CheckCircle2 size={16} /> Asset Identification
+                  <CheckCircle2 size={16} /> {isComplaintWorkOrder ? 'Complaint / Asset Reference' : 'Asset Identification'}
                 </span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '8px', color: draft.area ? '#16a34a' : 'var(--text-muted)' }}>
                   <CheckCircle2 size={16} /> Location & Street Details

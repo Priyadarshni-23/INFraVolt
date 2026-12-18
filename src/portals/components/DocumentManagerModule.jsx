@@ -127,15 +127,13 @@ export default function DocumentManagerModule({
     setUploadError('')
 
     try {
-      const confirmedTargetUid = targetUserUid || (entityType === 'general' && entityId && entityId !== 'DOC-GEN' ? entityId : null)
-
       const created = await uploadDocument({
         file: uploadFile,
         entityType: entityType || 'general',
         entityId: entityId || 'DOC-GEN',
         category: activeUploadCategory,
         description: uploadDescription,
-        targetUserUid: confirmedTargetUid,
+        targetUserUid,
         currentUser: user,
         onProgress: (p) => setUploadProgress(p.percentage),
       })

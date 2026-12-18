@@ -4,8 +4,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   mapPlatformUsers,
-  mapRoleToDisplay,
-  mapStatusToDisplay,
   subscribeDepartmentUsers,
   filterDepartmentFieldSurveyors,
   resolveCallerScope,

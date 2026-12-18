@@ -12,10 +12,25 @@
     }
   ],
   "database": {
-    "rules": "database.rules.json"
+    "rules": "database.rules.merged.json"
   },
   "storage": {
     "rules": "storage.rules"
+  },
+  "hosting": {
+    "site": "infra-a5e62",
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ]
   },
   "emulators": {
     "auth": {

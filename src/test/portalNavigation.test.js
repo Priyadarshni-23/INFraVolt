@@ -16,7 +16,9 @@ const EXPECTED_NAV_FEATURES = {
     ['departments', 'Departments'],
     ['users', 'User directory'],
     ['approvals', 'Approvals'],
+    ['citizen-complaints', 'Citizen Complaints'],
     ['subscriptions', 'Subscriptions'],
+    ['rate-approvals', 'Rate approvals'],
     ['infrastructure', 'Infrastructure'],
     ['projects', 'Projects'],
     ['audit', 'Audit logs'],
@@ -24,10 +26,11 @@ const EXPECTED_NAV_FEATURES = {
   ],
   department: [
     ['dashboard', 'Overview'],
-    ['gis-map', 'GIS Map'],
+    ['citizen-complaints', 'Citizen Complaints'],
     ['infrastructure', 'Infrastructure Registry'],
     ['comparator', 'Option Comparator'],
     ['cost-estimator', 'Cost Estimator'],
+    ['rate-catalogue', 'Material & Labour Rate Catalogue'],
     ['priority-engine', 'Priority Engine'],
     ['reports', 'Report Generator'],
     ['projects', 'Project Management'],
@@ -41,12 +44,8 @@ const EXPECTED_NAV_FEATURES = {
     ['dashboard', 'Overview'],
     ['surveyors', 'Assigned Surveyors'],
     ['inspection', 'Infrastructure Inspection'],
-    ['feasibility', 'Technical Feasibility'],
-    ['underground', 'Underground Utilities'],
-    ['soil-flood', 'Soil & Flood Assessment'],
-    ['recommendations', 'Recommendation Validation'],
-    ['technical-remarks', 'Technical Remarks'],
     ['approval-history', 'Approval History'],
+    ['complaint-work-orders', 'Complaint Work Orders'],
     ['surveys', 'Survey Reviews'],
     ['projects', 'My projects'],
     ['settings', 'Preferences'],
@@ -54,6 +53,7 @@ const EXPECTED_NAV_FEATURES = {
   surveyor: [
     ['dashboard', 'Overview'],
     ['assignments', 'Survey Assignments'],
+    ['complaint-work-orders', 'Complaint Work Orders'],
     ['street-details', 'Street Details'],
     ['gps-location', 'GPS Location'],
     ['condition-form', 'Condition Assessment'],
@@ -67,13 +67,13 @@ const EXPECTED_NAV_FEATURES = {
   ],
 }
 
-test('NAV-01: Super Admin navigation contains all 9 authorized portal features', () => {
+test('NAV-01: Super Admin navigation contains all authorized portal features', () => {
   const config = portalConfigs['super-admin']
   assert.ok(config, 'Super Admin portal config must exist')
   assert.equal(config.label, 'Super Admin')
-  assert.equal(config.navigation.length, 9, 'Super Admin must have exactly 9 navigation items')
 
   const expected = EXPECTED_NAV_FEATURES['super-admin']
+  assert.equal(config.navigation.length, expected.length, 'Super Admin navigation must match the complete authorized feature list')
   for (let i = 0; i < expected.length; i++) {
     const [expectedSlug, expectedLabel] = expected[i]
     const [actualSlug, actualLabel, Icon] = config.navigation[i]
@@ -83,13 +83,13 @@ test('NAV-01: Super Admin navigation contains all 9 authorized portal features',
   }
 })
 
-test('NAV-02: Electricity Department navigation contains all 13 authorized portal features', () => {
+test('NAV-02: Electricity Department navigation contains all authorized portal features', () => {
   const config = portalConfigs.department
   assert.ok(config, 'Department portal config must exist')
   assert.equal(config.label, 'Electricity Department')
-  assert.equal(config.navigation.length, 13, 'Department must have exactly 13 navigation items')
 
   const expected = EXPECTED_NAV_FEATURES.department
+  assert.equal(config.navigation.length, expected.length, 'Department navigation must match the complete authorized feature list')
   for (let i = 0; i < expected.length; i++) {
     const [expectedSlug, expectedLabel] = expected[i]
     const [actualSlug, actualLabel, Icon] = config.navigation[i]
@@ -99,11 +99,11 @@ test('NAV-02: Electricity Department navigation contains all 13 authorized porta
   }
 })
 
-test('NAV-03: Engineer navigation contains all 12 authorized portal features', () => {
+test('NAV-03: Engineer navigation contains all authorized portal features', () => {
   const config = portalConfigs.engineer
   assert.ok(config, 'Engineer portal config must exist')
   assert.equal(config.label, 'Engineer')
-  assert.equal(config.navigation.length, 12, 'Engineer must have exactly 12 navigation items')
+  assert.equal(config.navigation.length, 8, 'Engineer must have exactly 8 navigation items')
 
   const expected = EXPECTED_NAV_FEATURES.engineer
   for (let i = 0; i < expected.length; i++) {
@@ -115,11 +115,11 @@ test('NAV-03: Engineer navigation contains all 12 authorized portal features', (
   }
 })
 
-test('NAV-04: Field Surveyor navigation contains all 12 authorized portal features', () => {
+test('NAV-04: Field Surveyor navigation contains all authorized portal features', () => {
   const config = portalConfigs.surveyor
   assert.ok(config, 'Field Surveyor portal config must exist')
   assert.equal(config.label, 'Field Surveyor')
-  assert.equal(config.navigation.length, 12, 'Field Surveyor must have exactly 12 navigation items')
+  assert.equal(config.navigation.length, 13, 'Field Surveyor must have exactly 13 navigation items')
 
   const expected = EXPECTED_NAV_FEATURES.surveyor
   for (let i = 0; i < expected.length; i++) {
@@ -146,16 +146,18 @@ test('NAV-05: Role-based navigation isolation: unauthorized modules do not leak 
 
   // Department specific modules
   assert.ok(deptSlugs.includes('priority-engine'), 'Department has priority engine')
-  assert.ok(deptSlugs.includes('gis-map'), 'Department has GIS map')
+  assert.ok(!deptSlugs.includes('gis-map'), 'Department GIS map is removed')
   assert.ok(!superAdminSlugs.includes('priority-engine'), 'Super Admin must not have priority engine')
   assert.ok(!engSlugs.includes('priority-engine'), 'Engineer must not have priority engine')
   assert.ok(!survSlugs.includes('priority-engine'), 'Surveyor must not have priority engine')
 
   // Engineer specific modules
-  assert.ok(engSlugs.includes('feasibility'), 'Engineer has technical feasibility')
   assert.ok(engSlugs.includes('approval-history'), 'Engineer has approval history')
-  assert.ok(!deptSlugs.includes('feasibility'), 'Department must not have engineer feasibility')
-  assert.ok(!survSlugs.includes('feasibility'), 'Surveyor must not have engineer feasibility')
+  for (const removedModule of ['feasibility', 'underground', 'soil-flood', 'recommendations', 'technical-remarks']) {
+    assert.ok(!engSlugs.includes(removedModule), `Engineer no longer has the ${removedModule} module`)
+  }
+  assert.ok(!deptSlugs.includes('feasibility'), 'Department must not have Engineer technical feasibility')
+  assert.ok(!survSlugs.includes('feasibility'), 'Surveyor must not have Engineer technical feasibility')
 
   // Surveyor specific modules
   assert.ok(survSlugs.includes('new-survey'), 'Surveyor has survey submission')

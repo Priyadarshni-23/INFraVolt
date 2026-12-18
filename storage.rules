@@ -7,11 +7,12 @@ service firebase.storage {
 
     function isActiveUser() {
       return isAuthenticated() &&
-        (!('accountStatus' in request.auth.token) || request.auth.token.accountStatus == 'active');
+        ('accountStatus' in request.auth.token) &&
+        request.auth.token.accountStatus == 'active';
     }
 
     function getUserRole() {
-      return ('role' in request.auth.token) ? request.auth.token.role : 'authenticated';
+      return ('role' in request.auth.token) ? request.auth.token.role : '';
     }
 
     function isSuperAdmin() {
@@ -35,6 +36,25 @@ service firebase.storage {
         (resource != null && ('uploadedBy' in resource.metadata) && resource.metadata.uploadedBy == request.auth.uid) ||
         (request.resource != null && ('uploadedBy' in request.resource.metadata) && request.resource.metadata.uploadedBy == request.auth.uid)
       );
+    }
+
+    function matchesUserDepartment(metadata) {
+      return metadata != null
+        && ('departmentId' in request.auth.token)
+        && ('departmentId' in metadata)
+        && metadata.departmentId == request.auth.token.departmentId;
+    }
+
+    function matchesUserOrganization(metadata) {
+      return metadata != null
+        && !('departmentId' in request.auth.token)
+        && ('organizationId' in request.auth.token)
+        && ('organizationId' in metadata)
+        && metadata.organizationId == request.auth.token.organizationId;
+    }
+
+    function matchesUserScope(metadata) {
+      return matchesUserDepartment(metadata) || matchesUserOrganization(metadata);
     }
 
     function isValidSize() {
@@ -81,24 +101,25 @@ service firebase.storage {
 
     function canUploadForEntity(entityType) {
       return isSuperAdmin()
-        || isDepartment()
-        || (isEngineer() && entityType != 'departments')
+        || ((isDepartment() || isEngineer())
+          && matchesUserScope(request.resource.metadata)
+          && (isDepartment() || entityType != 'departments'))
         || (isFieldSurveyor() && (entityType in ['surveys', 'assignments']))
-        || (!('role' in request.auth.token) && isValidEntityType(entityType));
+        ;
     }
 
     function canReadEntityDocument(entityType) {
       return isSuperAdmin()
-        || isDepartment()
-        || (isEngineer() && entityType != 'departments')
-        || (isFieldSurveyor() && (entityType in ['surveys', 'assignments']) && (isOwner() || !('uploadedBy' in resource.metadata)))
+        || (isDepartment() && matchesUserScope(resource.metadata))
+        || (isEngineer() && entityType != 'departments' && matchesUserScope(resource.metadata))
+        || (isFieldSurveyor() && (entityType in ['surveys', 'assignments']) && isOwner())
         || isOwner()
-        || (!('role' in request.auth.token) && (isOwner() || entityType in ['surveys', 'infrastructure', 'projects', 'general']));
+        ;
     }
 
     function canDeleteEntityDocument() {
       return isSuperAdmin()
-        || isDepartment()
+        || (isDepartment() && matchesUserScope(resource.metadata))
         || isOwner();
     }
 
@@ -121,7 +142,9 @@ service firebase.storage {
         && request.resource.metadata.uploadedBy == resource.metadata.uploadedBy
         && request.resource.metadata.documentId == resource.metadata.documentId
         && request.resource.metadata.relatedEntityType == resource.metadata.relatedEntityType
-        && request.resource.metadata.relatedEntityId == resource.metadata.relatedEntityId;
+        && request.resource.metadata.relatedEntityId == resource.metadata.relatedEntityId
+        && request.resource.metadata.departmentId == resource.metadata.departmentId
+        && request.resource.metadata.organizationId == resource.metadata.organizationId;
 
       allow delete: if isActiveUser() && canDeleteEntityDocument();
     }

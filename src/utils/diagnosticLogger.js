@@ -34,7 +34,9 @@ export function logDiagnostic(tag, data = {}) {
   // 1. Browser console
   try {
     console.log(`[INFRAVOLT-DIAGNOSTIC] [${tag}]`, payload)
-  } catch {}
+  } catch (error) {
+    console.warn('[diagnosticLogger] Unable to write the diagnostic to the console:', error?.message || error)
+  }
 
   // 2. Server collector endpoint for headless/automated tracking
   try {
@@ -43,7 +45,11 @@ export function logDiagnostic(tag, data = {}) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      }).catch(() => {})
+      }).catch((error) => {
+        console.warn('[diagnosticLogger] Diagnostic collector request failed:', error?.message || error)
+      })
     }
-  } catch {}
+  } catch (error) {
+    console.warn('[diagnosticLogger] Unable to send the diagnostic:', error?.message || error)
+  }
 }

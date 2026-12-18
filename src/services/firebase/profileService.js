@@ -34,13 +34,31 @@ export function isCloudFunctionUnavailableError(error) {
   )
 }
 
+function extractOriginalErrorInfo(cause) {
+  let current = cause
+  const visited = new Set()
+  while (current?.cause && !visited.has(current)) {
+    visited.add(current)
+    current = current.cause
+  }
+  return {
+    code: cause?.originalFirebaseErrorCode || current?.code || null,
+    message: cause?.originalFirebaseErrorMessage || current?.message || '',
+  }
+}
+
 function codedError(code, message, cause) {
   const error = new Error(message, { cause })
   error.code = code
+  if (cause) {
+    const original = extractOriginalErrorInfo(cause)
+    error.originalFirebaseErrorCode = original.code
+    error.originalFirebaseErrorMessage = original.message
+  }
   return error
 }
 
-export function classifyDatabaseError(error) {
+export function classifyDatabaseError(error, options = {}) {
   if (
     error?.code === 'profile/not-found'
     || error?.code?.startsWith('department/')
@@ -48,18 +66,25 @@ export function classifyDatabaseError(error) {
   ) {
     return error
   }
+  const hasCustomTarget = Boolean(options?.path || options?.resourceLabel)
+  const targetLabel = options?.resourceLabel || (options?.path ? `Realtime Database path ${options.path}` : '')
   const code = String(error?.code || error?.message || '')
+  const rawDetails = `${error?.code || ''} ${error?.message || ''}`
   if (
     code.includes('PERMISSION_DENIED')
     || code === 'permission-denied'
     || code === 'database/permission-denied'
     || code === 'firestore/permission-denied'
+    || /permission_denied|permission[- ]denied|client doesn't have permission/i.test(rawDetails)
   ) {
-    return codedError(
-      'database/permission-denied',
-      'Firebase Realtime Database denied access to the signed-in user profile. Check the Realtime Database security rules for users/$uid and the authenticated UID.',
-      error,
-    )
+    const message = hasCustomTarget
+      ? `Firebase Realtime Database denied access to ${targetLabel}${options?.path && options?.resourceLabel ? ` (${options.path})` : ''}. Check the Realtime Database security rules and your account permissions.`
+      : 'Firebase Realtime Database denied access to the signed-in user profile. Check the Realtime Database security rules for users/$uid and the authenticated UID.'
+    const wrapped = codedError('database/permission-denied', message, error)
+    if (options?.path) {
+      wrapped.databasePath = options.path
+    }
+    return wrapped
   }
   if (
     code.includes('DISCONNECTED')
@@ -67,11 +92,10 @@ export function classifyDatabaseError(error) {
     || code.includes('CLIENT_OFFLINE')
     || ['unavailable', 'deadline-exceeded', 'cancelled', 'database/network-failed'].includes(code)
   ) {
-    return codedError(
-      'database/network-failed',
-      'The Realtime Database profile could not be reached because of a network or service availability error. Check the connection and retry.',
-      error,
-    )
+    const message = hasCustomTarget
+      ? `The Realtime Database resource ${targetLabel} could not be reached because of a network or service availability error. Check the connection and retry.`
+      : 'The Realtime Database profile could not be reached because of a network or service availability error. Check the connection and retry.'
+    return codedError('database/network-failed', message, error)
   }
   if (code.startsWith('app-check/') || code.startsWith('appCheck/')) {
     return codedError(
@@ -82,7 +106,9 @@ export function classifyDatabaseError(error) {
   }
   return codedError(
     'database/read-failed',
-    `Firebase Realtime Database could not load the signed-in user profile${error?.code ? ` (${error.code})` : ''}. Retry, and check Firebase service status if the problem persists.`,
+    hasCustomTarget
+      ? `Firebase Realtime Database could not load ${targetLabel}${error?.code ? ` (${error.code})` : ''}. Retry, and check Firebase service status if the problem persists.`
+      : `Firebase Realtime Database could not load the signed-in user profile${error?.code ? ` (${error.code})` : ''}. Retry, and check Firebase service status if the problem persists.`,
     error,
   )
 }
@@ -308,7 +334,7 @@ export function mapPlatformUsers(usersMap) {
         fullName: data.fullName || data.name || data.displayName || '',
         email: data.email || '—',
         role: displayRole,
-        department: data.department || data.organizationName || (verification?.organizationName) || 'Pending assignment',
+        department: data.department || data.departmentName || data.organizationName || verification?.organizationName || resolvedDeptId || (roleStr === 'super_admin' ? 'Platform-wide' : 'Pending assignment'),
         status: displayStatus,
         lastActive: data.lastLoginAt ? new Date(data.lastLoginAt).toLocaleDateString() : (data.lastActive || 'Recently active'),
         submitted: data.createdAt ? new Date(data.createdAt).toLocaleDateString() : (data.submitted || 'Recently'),
@@ -777,7 +803,7 @@ export function subscribeDepartmentUsers(departmentOrOrgId, onUsers, onError, ca
             identityStatus: v?.verification?.identityStatus || v?.identityStatus,
             employmentStatus: v?.verification?.employmentStatus || v?.employmentStatus,
           }))
-          for (const [k, v] of Object.entries(val)) {
+          for (const v of Object.values(val)) {
             if ((v?.role || '').toLowerCase().includes('surveyor') || (v?.rawRole || '').toLowerCase().includes('surveyor')) {
               foundSurveyor = true
               surveyorSummary = {
@@ -850,7 +876,7 @@ export function subscribeDepartmentUsers(departmentOrOrgId, onUsers, onError, ca
             identityStatus: v?.verification?.identityStatus || v?.identityStatus,
             employmentStatus: v?.verification?.employmentStatus || v?.employmentStatus,
           }))
-          for (const [k, v] of Object.entries(val)) {
+          for (const v of Object.values(val)) {
             if ((v?.role || '').toLowerCase().includes('surveyor') || (v?.rawRole || '').toLowerCase().includes('surveyor')) {
               foundSurveyor = true
               surveyorSummary = {

@@ -141,9 +141,9 @@ test('7. Storage path and Document ID generation: enforces canonical hierarchy',
 
 test('8. Authorization: verifies upload permissions by role and account status', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active' }
-  const engineer = { uid: 'USR-ENG', role: 'Engineer', accountStatus: 'active' }
-  const surveyor = { uid: 'USR-SRV', role: 'Field surveyor', accountStatus: 'active' }
+  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active', departmentId: 'ED-01' }
+  const engineer = { uid: 'USR-ENG', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
+  const surveyor = { uid: 'USR-SRV', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
   const suspendedUser = { uid: 'USR-SUS', role: 'Engineer', accountStatus: 'suspended' }
   const pendingUser = { uid: 'USR-PND', role: 'Applicant', accountStatus: 'pending' }
 
@@ -175,13 +175,14 @@ test('8. Authorization: verifies upload permissions by role and account status',
 
 test('9. Authorization: verifies delete permissions by role and ownership', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active' }
-  const engineerUploader = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active' }
-  const otherEngineer = { uid: 'USR-ENG-2', role: 'Engineer', accountStatus: 'active' }
+  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active', departmentId: 'ED-01' }
+  const engineerUploader = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
+  const otherEngineer = { uid: 'USR-ENG-2', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-02' }
 
   const doc = {
     documentId: 'DOC-101',
     uploadedBy: 'USR-ENG-1',
+    departmentId: 'ED-01',
     relatedEntityType: 'infrastructure',
     relatedEntityId: 'MH-P-10482',
   }
@@ -255,17 +256,17 @@ test('12. Static validation of storage.rules for path restrictions and file size
 
 test('13. Read Authorization: enforces entity-scoped read access across all 4 roles and denies inactive accounts', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active' }
-  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active' }
-  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active' }
+  const deptAdmin = { uid: 'USR-DA', role: 'Department admin', accountStatus: 'active', departmentId: 'ED-01' }
+  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
+  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
   const applicant = { uid: 'USR-APP', role: 'Applicant', accountStatus: 'pending' }
   const suspendedUser = { uid: 'USR-SUS', role: 'Engineer', accountStatus: 'suspended' }
 
-  const infraDoc = { documentId: 'D-INF', relatedEntityType: 'infrastructure', relatedEntityId: 'INF-1', uploadedBy: 'USR-ENG-1' }
-  const projDoc = { documentId: 'D-PRJ', relatedEntityType: 'projects', relatedEntityId: 'PRJ-1', uploadedBy: 'USR-ENG-2' }
-  const deptDoc = { documentId: 'D-DPT', relatedEntityType: 'departments', relatedEntityId: 'ED-1', uploadedBy: 'USR-DA' }
-  const surveyDoc = { documentId: 'D-SVY', relatedEntityType: 'surveys', relatedEntityId: 'SVY-1', uploadedBy: 'USR-SRV-1' }
-  const otherSurveyDoc = { documentId: 'D-SVY-2', relatedEntityType: 'surveys', relatedEntityId: 'SVY-2', uploadedBy: 'USR-SRV-2' }
+  const infraDoc = { documentId: 'D-INF', relatedEntityType: 'infrastructure', relatedEntityId: 'INF-1', uploadedBy: 'USR-ENG-1', departmentId: 'ED-01' }
+  const projDoc = { documentId: 'D-PRJ', relatedEntityType: 'projects', relatedEntityId: 'PRJ-1', uploadedBy: 'USR-ENG-2', departmentId: 'ED-01' }
+  const deptDoc = { documentId: 'D-DPT', relatedEntityType: 'departments', relatedEntityId: 'ED-1', uploadedBy: 'USR-DA', departmentId: 'ED-01' }
+  const surveyDoc = { documentId: 'D-SVY', relatedEntityType: 'surveys', relatedEntityId: 'SVY-1', uploadedBy: 'USR-SRV-1', departmentId: 'ED-01' }
+  const otherSurveyDoc = { documentId: 'D-SVY-2', relatedEntityType: 'surveys', relatedEntityId: 'SVY-2', uploadedBy: 'USR-SRV-2', departmentId: 'ED-02' }
 
   // Super Admin can read all entity documents
   assert.equal(canUserReadDocument(infraDoc, superAdmin), true)
@@ -287,7 +288,7 @@ test('13. Read Authorization: enforces entity-scoped read access across all 4 ro
 
   // Field Surveyor can read surveys and their own uploads, but NOT infrastructure, projects, or departments
   assert.equal(canUserReadDocument(surveyDoc, surveyor), true)
-  assert.equal(canUserReadDocument(otherSurveyDoc, surveyor), true) // Survey evidence is accessible in survey context
+  assert.equal(canUserReadDocument(otherSurveyDoc, surveyor), false)
   assert.equal(canUserReadDocument(infraDoc, surveyor), false)
   assert.equal(canUserReadDocument(projDoc, surveyor), false)
   assert.equal(canUserReadDocument(deptDoc, surveyor), false)
@@ -299,8 +300,8 @@ test('13. Read Authorization: enforces entity-scoped read access across all 4 ro
 })
 
 test('14. Cross-Entity Document Access Denial: prevents unauthorized role and entity combinations', () => {
-  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active' }
-  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active' }
+  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
+  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
 
   // Field Surveyor cross-entity upload attempts are strictly denied
   assert.equal(canUserUploadDocument(surveyor, 'infrastructure'), false)
@@ -322,7 +323,7 @@ test('14. Cross-Entity Document Access Denial: prevents unauthorized role and en
 
 test('15. Frontend checkDocumentPermission Helper: returns structured authorization outcomes', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active' }
+  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
   const doc = { documentId: 'D-1', relatedEntityType: 'projects', uploadedBy: 'USR-ENG-1' }
 
   // Allowed read for Super Admin
@@ -446,9 +447,9 @@ test('18. Document Metadata Integrity: prevents spoofing, orphaned storage files
 
 test('19. Storage Authorization Checklist: explicit verification of all Storage security requirements', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active' }
+  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
   const otherEngineer = { uid: 'USR-ENG-2', role: 'Engineer', accountStatus: 'active' }
-  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active' }
+  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
   const pendingUser = { uid: 'USR-PND', role: 'Applicant', accountStatus: 'pending' }
 
   const projDoc = { documentId: 'D-PRJ-1', relatedEntityType: 'projects', relatedEntityId: 'PRJ-101', uploadedBy: 'USR-ENG-1' }
@@ -505,13 +506,13 @@ test('19. Storage Authorization Checklist: explicit verification of all Storage 
 
 test('20. Realtime Database Authorization Checklist: explicit verification of all /documents metadata requirements', () => {
   const superAdmin = { uid: 'USR-SA', role: 'Super Admin', accountStatus: 'active' }
-  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active' }
-  const otherEngineer = { uid: 'USR-ENG-2', role: 'Engineer', accountStatus: 'active' }
-  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active' }
+  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
+  const otherEngineer = { uid: 'USR-ENG-2', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-02' }
+  const surveyor = { uid: 'USR-SRV-1', role: 'Field surveyor', accountStatus: 'active', departmentId: 'ED-01' }
   const pendingUser = { uid: 'USR-PND', role: 'Applicant', accountStatus: 'pending' }
 
   const deptDoc = { documentId: 'D-DPT-1', relatedEntityType: 'departments', relatedEntityId: 'ED-01', uploadedBy: 'USR-DA' }
-  const engDoc = { documentId: 'D-ENG-1', relatedEntityType: 'infrastructure', relatedEntityId: 'MH-P-101', uploadedBy: 'USR-ENG-1' }
+  const engDoc = { documentId: 'D-ENG-1', relatedEntityType: 'infrastructure', relatedEntityId: 'MH-P-101', uploadedBy: 'USR-ENG-1', departmentId: 'ED-01' }
 
   // 1. Unauthorized metadata read denied (Surveyor reading department doc; Engineer reading department doc)
   assert.equal(canUserReadDocument(deptDoc, surveyor), false)
@@ -687,6 +688,25 @@ test('25. uploadDocument: Cross-user upload security - ordinary user cannot uplo
       entityId: 'USR-GEETHA-001',
       targetUserUid: 'USR-GEETHA-001',
       currentUser: superAdmin,
+    }),
+    /Firebase Realtime Database is not configured/,
+  )
+})
+
+test('uploadDocument: a general entity ID is not treated as a target user UID', async () => {
+  const engineer = { uid: 'USR-ENG-1', role: 'Engineer', accountStatus: 'active', departmentId: 'ED-01' }
+  const testFile = {
+    name: 'department-note.pdf',
+    type: 'application/pdf',
+    size: 1024,
+  }
+
+  await assert.rejects(
+    uploadDocument({
+      file: testFile,
+      entityType: 'general',
+      entityId: 'ED-01',
+      currentUser: engineer,
     }),
     /Firebase Realtime Database is not configured/,
   )

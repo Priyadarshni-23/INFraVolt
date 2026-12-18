@@ -73,10 +73,9 @@ export function AssignedSurveyorsView({ notify, surveyors: incomingSurveyors = n
       setAssignModal(null)
       setTaskForm({ area: '', assetId: '', deadline: '', instructions: '' })
     } catch (err) {
-      console.warn('[AssignedSurveyorsView] Firebase assignment save fallback:', err)
+      console.error('[AssignedSurveyorsView] Firebase assignment dispatch failed:', err)
       setAssignError(err.message || 'Unable to save assignment to Firebase.')
-      notify?.(`Assignment dispatched locally to ${assignModal.name}. (${err.message})`)
-      setAssignModal(null)
+      notify?.(`Assignment dispatch failed: ${err.message || 'Unable to save the assignment to Firebase.'}`)
     } finally {
       setIsSubmitting(false)
     }
@@ -656,8 +655,10 @@ export function UndergroundUtilityAssessmentView({ notify, surveyAssignmentId = 
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!form.assetId.trim() || !form.location.trim()) {
-      setErrorMsg('Asset ID and Location are required.')
+    if ((!form.assetId.trim() && !surveyAssignment?.complaintWorkOrder) || !form.location.trim()) {
+      setErrorMsg(surveyAssignment?.complaintWorkOrder
+        ? 'Location is required.'
+        : 'Asset ID and Location are required.')
       return
     }
 
@@ -832,8 +833,13 @@ export function UndergroundUtilityAssessmentView({ notify, surveyAssignmentId = 
             <form onSubmit={handleSubmit}>
               <div className="modal-fields">
                 <label className="form-field">
-                  <span>Target Asset ID</span>
-                  <input required value={form.assetId} onChange={(e) => setForm({ ...form, assetId: e.target.value })} />
+                  <span>{surveyAssignment?.complaintWorkOrder ? 'Linked Asset ID (optional)' : 'Target Asset ID'}</span>
+                  <input
+                    required={!surveyAssignment?.complaintWorkOrder}
+                    disabled={Boolean(surveyAssignment?.complaintWorkOrder)}
+                    value={form.assetId}
+                    onChange={(e) => setForm({ ...form, assetId: e.target.value })}
+                  />
                 </label>
                 <label className="form-field">
                   <span>Location / Feeder Junction</span>
@@ -1082,8 +1088,10 @@ export function SoilAndFloodAssessmentView({ notify, surveyAssignmentId = null }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!form.assetId.trim() || !form.location.trim() || !form.soilType.trim()) {
-      setErrorMsg('Asset ID, Location, and Soil Type are required.')
+    if ((!form.assetId.trim() && !surveyAssignment?.complaintWorkOrder) || !form.location.trim() || !form.soilType.trim()) {
+      setErrorMsg(surveyAssignment?.complaintWorkOrder
+        ? 'Location and Soil Type are required.'
+        : 'Asset ID, Location, and Soil Type are required.')
       return
     }
 
@@ -1231,8 +1239,13 @@ export function SoilAndFloodAssessmentView({ notify, surveyAssignmentId = null }
             <form onSubmit={handleSubmit}>
               <div className="modal-fields">
                 <label className="form-field">
-                  <span>Target Asset ID</span>
-                  <input required value={form.assetId} onChange={(e) => setForm({ ...form, assetId: e.target.value })} />
+                  <span>{surveyAssignment?.complaintWorkOrder ? 'Linked Asset ID (optional)' : 'Target Asset ID'}</span>
+                  <input
+                    required={!surveyAssignment?.complaintWorkOrder}
+                    disabled={Boolean(surveyAssignment?.complaintWorkOrder)}
+                    value={form.assetId}
+                    onChange={(e) => setForm({ ...form, assetId: e.target.value })}
+                  />
                 </label>
                 <label className="form-field">
                   <span>Location / Zone</span>

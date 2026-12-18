@@ -75,7 +75,7 @@ export async function getVerifiedUserDepartmentId(currentUser, {
 } = {}) {
   const uid = requireAuthenticatedUid(currentUser)
 
-  let profile = null
+  let profile
 
   // 1. Check if currentUser already provides an authoritative profile context with matching UID
   const currentStatus = String(currentUser?.accountStatus || currentUser?.status || currentUser?.claims?.accountStatus || '').toLowerCase()

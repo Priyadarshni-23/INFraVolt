@@ -103,6 +103,8 @@ export function validateSoilFloodPayload(data) {
  * @param {(assessments: Array<Object>) => void} onData - Data callback.
  * @param {(err: Error) => void} [onError] - Error callback.
  * @param {Object} [options] - Filter options.
+ * @param {string} [options.departmentId] - Filter assessments for one department.
+ * @param {string} [options.organizationId] - Filter assessments for one organization.
  * @param {string} [options.assessedByUid] - Filter by assessing engineer.
  * @param {string} [options.assetId] - Filter by target asset.
  * @returns {() => void} Teardown unsubscribe function.
@@ -116,7 +118,13 @@ export function subscribeSoilFloodAssessments(onData, onError, options = {}) {
   const soilRef = child(ref(database), 'soil_flood_assessments')
   let q = soilRef
 
-  if (options.assessedByUid) {
+  if (options.isSuperAdmin) {
+    q = soilRef
+  } else if (options.departmentId) {
+    q = query(soilRef, orderByChild('departmentId'), equalTo(options.departmentId))
+  } else if (options.organizationId) {
+    q = query(soilRef, orderByChild('organizationId'), equalTo(options.organizationId))
+  } else if (options.assessedByUid) {
     q = query(soilRef, orderByChild('assessedByUid'), equalTo(options.assessedByUid))
   } else if (options.assetId) {
     q = query(soilRef, orderByChild('assetId'), equalTo(options.assetId))
@@ -126,13 +134,16 @@ export function subscribeSoilFloodAssessments(onData, onError, options = {}) {
     q,
     (snapshot) => {
       let list = snapshotToArray(snapshot)
-      if (options.assetId && !options.assessedByUid) {
+      if (options.assetId && (options.isSuperAdmin || options.departmentId || options.organizationId || !options.assessedByUid)) {
         list = list.filter((item) => item.assetId === options.assetId)
       }
       onData(list)
     },
     (err) => {
-      const classified = classifyDatabaseError(err)
+      const classified = classifyDatabaseError(err, {
+        path: 'soil_flood_assessments',
+        resourceLabel: 'soil and flood assessments',
+      })
       if (onError) onError(classified)
       else console.error('[soilFloodAssessmentService] subscribeSoilFloodAssessments error:', classified)
     },

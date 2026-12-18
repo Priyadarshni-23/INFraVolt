@@ -14,11 +14,19 @@ import {
   signOut,
 } from 'firebase/auth'
 import { child, get, onValue, ref } from 'firebase/database'
-import { auth, database, firebaseConfigured } from '../services/firebase/firebaseConfig.js'
+import { httpsCallable } from 'firebase/functions'
+import { auth, database, firebaseConfigured, functions } from '../services/firebase/firebaseConfig.js'
 import { ensureUserProfile } from '../services/firebase/profileService.js'
 import AuthContext from './authContext.js'
 import { ROLES } from '../utils/constants.js'
-import { mergeProfileWithTokenClaims, normalizeAccountStatus } from '../utils/authStatus.js'
+import {
+  canUseProfileAccessWhenClaimsServiceFails,
+  isClaimsServiceUnavailableError,
+  mergeProfileWithTokenClaims,
+  normalizeAccountStatus,
+  shouldSynchronizeUserClaims,
+} from '../utils/authStatus.js'
+import { logDiagnostic } from '../utils/diagnosticLogger.js'
 
 const validRoles = new Set(Object.values(ROLES))
 const validAccountStatuses = new Set(['active', 'pending', 'rejected', 'suspended'])
@@ -168,7 +176,73 @@ async function loadUserClaims(user, forceRefresh = false) {
     throw classifyAuthError(error)
   }
   const profile = await loadUserProfile(user)
+  token = await synchronizeUserClaims(user, profile, token)
   return mergeProfileWithTokenClaims(token.claims || {}, profile)
+}
+
+async function synchronizeUserClaims(user, profile, token) {
+  if (!shouldSynchronizeUserClaims(profile)) return token
+
+  const departmentId = String(profile.departmentId || profile.verification?.departmentId || '').trim()
+  const organizationId = String(profile.organizationId || profile.verification?.organizationId || '').trim()
+  const claimsOutOfDate = token.claims?.role !== profile.role
+    || token.claims?.accountStatus !== profile.accountStatus
+    || token.claims?.departmentId !== (departmentId || undefined)
+    || token.claims?.organizationId !== (organizationId || undefined)
+  if (!claimsOutOfDate) return token
+  if (!functions && canUseProfileAccessWhenClaimsServiceFails(profile)) {
+    logDiagnostic('PROFILE_CLAIMS_SYNC_UNAVAILABLE', {
+      errorCode: 'functions/not-configured',
+      role: profile.role,
+      accountStatus: profile.accountStatus,
+    })
+    return token
+  }
+  if (!functions) {
+    throw codedError('auth/claims-sync-unavailable', 'Access claims could not be synchronized because Firebase Functions is not configured.')
+  }
+
+  try {
+    await httpsCallable(functions, 'syncMyClaims')({})
+  } catch (error) {
+    if (
+      canUseProfileAccessWhenClaimsServiceFails(profile)
+      && isClaimsServiceUnavailableError(error)
+    ) {
+      logDiagnostic('PROFILE_CLAIMS_SYNC_UNAVAILABLE', {
+        errorCode: error?.code || 'unknown',
+        role: profile.role,
+        accountStatus: profile.accountStatus,
+      })
+      return token
+    }
+
+    throw codedError(
+      'auth/claims-sync-failed',
+      `Firebase could not synchronize the signed-in profile access claims (${error?.code || 'unknown'}). Retry after the profile access service is available.`,
+      error,
+    )
+  }
+
+  try {
+    token = await getIdTokenResult(user, true)
+  } catch (error) {
+    throw codedError(
+      'auth/claims-sync-failed',
+      `Firebase updated the profile access claims but could not refresh the sign-in token (${error?.code || 'unknown'}). Sign out and sign in again.`,
+      error,
+    )
+  }
+
+  if (
+    token.claims?.role !== profile.role
+    || token.claims?.accountStatus !== profile.accountStatus
+    || token.claims?.departmentId !== (departmentId || undefined)
+    || token.claims?.organizationId !== (organizationId || undefined)
+  ) {
+    throw codedError('auth/claims-sync-failed', 'Firebase returned access claims that do not match the signed-in profile.')
+  }
+  return token
 }
 
 export function AuthProvider({ children }) {
@@ -230,19 +304,7 @@ export function AuthProvider({ children }) {
               throw classifyAuthError(error)
             }
             const profile = normalizeUserProfile(nextUser, snapshot.val())
-
-            const needsTokenRefresh = (
-              profile.accountStatus === 'active'
-              && (token.claims?.accountStatus !== 'active' || token.claims?.role !== profile.role)
-            )
-
-            if (needsTokenRefresh) {
-              try {
-                token = await getIdTokenResult(nextUser, true)
-              } catch (refreshErr) {
-                console.warn('Unable to force refresh token claims on profile change:', refreshErr)
-              }
-            }
+            token = await synchronizeUserClaims(nextUser, profile, token)
 
             if (
               !disposed

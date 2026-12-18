@@ -1,335 +1,521 @@
-import { useState, useId } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle } from 'lucide-react'
+import { saveCostEstimate } from '../../services/firebase/rateCatalogueService.js'
+import { subscribeFeasibility } from '../../services/firebase/feasibilityService.js'
 import {
-  Download,
-  Printer,
-  RotateCcw,
-} from 'lucide-react'
+  buildDepartmentWorkflowEntityOptions,
+  isCurrentSubmittedTechnicalAssessment,
+} from '../../utils/departmentWorkflowUtils.js'
+import { calculateAlternativeEstimate } from '../../utils/rateCatalogueUtils.js'
+import {
+  resolveDepartmentWorkflowRelationships,
+  selectAssessmentsForSurvey,
+} from '../../utils/departmentWorkflowRelationshipUtils.js'
+import { getVerifiedField, selectRelatedFieldAssessments } from '../../utils/departmentFieldAssessmentUtils.js'
+import useDepartmentFieldAssessments from './useDepartmentFieldAssessments.js'
+import useDepartmentCostingData from './useDepartmentCostingData.js'
 
-export default function CostEstimatorModule({ notify }) {
-  const [projectTitle, setProjectTitle] = useState('')
-  const [infraType, setInfraType] = useState('underground')
-  const [routeLengthKm, setRouteLengthKm] = useState(2.4)
-  const [roadSurface, setRoadSurface] = useState('bituminous')
-  const [includeGST, setIncludeGST] = useState(true)
-  const [contingencyPct, setContingencyPct] = useState(5)
+function displayInput(value) {
+  if (value === undefined || value === null || value === '') return 'Not recorded'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
 
-  const titleInputId = useId()
-  const infraTypeSelectId = useId()
-  const routeLengthInputId = useId()
-  const roadSurfaceSelectId = useId()
-  const contingencySelectId = useId()
+function firstRecordedValue(...values) {
+  return values.find((value) => value !== undefined && value !== null && value !== '')
+}
 
-  // Base unit rates per km in INR
-  const rates = {
-    underground: {
-      label: '11 kV Underground XLPE Cabling',
-      materialPerKm: 7800000, // 78 Lakhs
-      polesPerKm: 420000,    // Jointing chambers & RMU pedestals
-      insulatorsPerKm: 180000,
-      baseCivilPerKm: {
-        bituminous: 4800000, // 48 Lakhs trenching & asphalt reinstatement
-        concrete: 6200000,
-        paver: 3800000,
-        earthen: 1900000,
-      },
-      laborPerKm: 1400000,
-    },
-    abc: {
-      label: 'Aerial Bundled Cable (ABC)',
-      materialPerKm: 3400000,
-      polesPerKm: 1100000,
-      insulatorsPerKm: 280000,
-      baseCivilPerKm: {
-        bituminous: 850000,
-        concrete: 1200000,
-        paver: 750000,
-        earthen: 400000,
-      },
-      laborPerKm: 950000,
-    },
-    covered: {
-      label: 'Covered Conductor System (Tree-wire)',
-      materialPerKm: 4600000,
-      polesPerKm: 1400000,
-      insulatorsPerKm: 480000,
-      baseCivilPerKm: {
-        bituminous: 920000,
-        concrete: 1300000,
-        paver: 820000,
-        earthen: 450000,
-      },
-      laborPerKm: 1100000,
-    },
-    pole_renewal: {
-      label: 'Tubular Pole & Conductor Reinforcement',
-      materialPerKm: 1800000,
-      polesPerKm: 1950000,
-      insulatorsPerKm: 320000,
-      baseCivilPerKm: {
-        bituminous: 750000,
-        concrete: 950000,
-        paver: 620000,
-        earthen: 350000,
-      },
-      laborPerKm: 780000,
-    },
-  }
+function CostInput({ label, value }) {
+  return (
+    <div>
+      <small style={{ display: 'block', color: 'var(--text-muted)' }}>{label}</small>
+      <b style={{ fontSize: '14px', overflowWrap: 'anywhere' }}>{displayInput(value)}</b>
+    </div>
+  )
+}
 
-  const currentRate = rates[infraType] || rates.underground
+export default function CostEstimatorModule({
+  assets = [],
+  projects = [],
+  assignments = [],
+  surveys = [],
+  surveysLoading = false,
+  surveysError = null,
+  assetsLoading = false,
+  assetsError = null,
+  projectsLoading = false,
+  projectsError = null,
+  assignmentsLoading = false,
+  assignmentsError = null,
+  departmentId = '',
+  organizationId = '',
+  user = null,
+}) {
+  const [selectedEntityKey, setSelectedEntityKey] = useState('')
+  const [selectedSurveyId, setSelectedSurveyId] = useState('')
+  const [selectedAssessmentId, setSelectedAssessmentId] = useState('')
+  const [feasibilityState, setFeasibilityState] = useState({
+    scope: '',
+    records: [],
+    loading: true,
+    error: '',
+  })
+  const fieldAssessments = useDepartmentFieldAssessments({ departmentId, organizationId })
+  const costing = useDepartmentCostingData({ departmentId, organizationId, includeEstimates: true })
+  const [savingEstimate, setSavingEstimate] = useState('')
+  const [estimateError, setEstimateError] = useState('')
+  const [estimateNotice, setEstimateNotice] = useState('')
+  const feasibilityScope = `${organizationId}:${departmentId}`
+  const feasibilityRecords = useMemo(
+    () => feasibilityState.scope === feasibilityScope ? feasibilityState.records : [],
+    [feasibilityScope, feasibilityState.records, feasibilityState.scope],
+  )
+  const entityOptions = useMemo(
+    () => buildDepartmentWorkflowEntityOptions(assets, projects, departmentId, organizationId),
+    [assets, departmentId, organizationId, projects],
+  )
+  const selectedEntity = entityOptions.find((option) => option.key === selectedEntityKey) || entityOptions[0] || null
+  const relationships = useMemo(() => resolveDepartmentWorkflowRelationships({
+    selectedEntity,
+    assets,
+    projects,
+    assignments,
+    surveys,
+    assessments: feasibilityRecords,
+    departmentId,
+    organizationId,
+  }), [
+    selectedEntity,
+    assets,
+    projects,
+    assignments,
+    surveys,
+    feasibilityRecords,
+    departmentId,
+    organizationId,
+  ])
+  const relatedSurveys = relationships.surveys
+  const survey = relatedSurveys.find((record) => (
+    String(record.databaseKey || record.id) === selectedSurveyId
+  )) || relatedSurveys[0] || null
+  const surveyLoadError = surveysError?.message || (typeof surveysError === 'string' ? surveysError : '')
+  const assetLoadError = assetsError?.message || (typeof assetsError === 'string' ? assetsError : '')
+  const projectLoadError = projectsError?.message || (typeof projectsError === 'string' ? projectsError : '')
+  const feasibilityLoading = Boolean(departmentId && organizationId) && (
+    feasibilityState.scope !== feasibilityScope || feasibilityState.loading
+  )
+  const feasibilityError = !departmentId || !organizationId
+    ? 'An authenticated organization and department are required to load Engineer assessments.'
+    : feasibilityState.scope === feasibilityScope
+      ? feasibilityState.error
+      : ''
 
-  const materialCost = currentRate.materialPerKm * routeLengthKm
-  const poleCost = currentRate.polesPerKm * routeLengthKm
-  const insulatorCost = currentRate.insulatorsPerKm * routeLengthKm
-  const civilCost = (currentRate.baseCivilPerKm[roadSurface] || 2500000) * routeLengthKm
-  const laborCost = currentRate.laborPerKm * routeLengthKm
+  useEffect(() => {
+    if (!departmentId || !organizationId) return undefined
 
-  const subtotal = materialCost + poleCost + insulatorCost + civilCost + laborCost
-  const contingency = (subtotal * contingencyPct) / 100
-  const gst = includeGST ? (subtotal + contingency) * 0.18 : 0
-  const grandTotal = subtotal + contingency + gst
+    const scope = feasibilityScope
+    return subscribeFeasibility(
+      (records) => setFeasibilityState({ scope, records, loading: false, error: '' }),
+      (error) => setFeasibilityState({
+        scope,
+        records: [],
+        loading: false,
+        error: error.message || 'Unable to load Engineer assessments.',
+      }),
+      { departmentId },
+    )
+  }, [departmentId, feasibilityScope, organizationId])
 
-  const formatLakhs = (val) => {
-    if (val >= 10000000) {
-      return `₹${(val / 10000000).toFixed(2)} Cr`
+  const relatedAssessments = selectAssessmentsForSurvey(
+    relationships.assessments,
+    survey,
+    relationships.assignments,
+  )
+  const selectedAssessment = relatedAssessments.find((assessment) => (
+    String(assessment.databaseKey || assessment.id) === selectedAssessmentId
+  ))
+    || relatedAssessments.find((assessment) => ['submitted', 'approved'].includes(String(assessment.status || '').toLowerCase()))
+    || relatedAssessments[0]
+    || null
+  const isEngineerVerified = isCurrentSubmittedTechnicalAssessment(selectedAssessment, survey)
+  const assessmentStatus = String(selectedAssessment?.status || '').trim().toLowerCase()
+  const sourceSurveyUpdatedAt = Number(survey?.updatedAt || survey?.submittedAt || 0)
+  const sourceAssessmentUpdatedAt = Number(selectedAssessment?.updatedAt || 0)
+  const road = { ...(survey?.roadDetails || {}), ...(survey?.streetDetails || {}) }
+  const ground = survey?.soilFloodAssessment || {}
+  const selectedProject = relationships.selectedProject
+  const selectedAsset = relationships.selectedAsset
+  const relatedSiteIds = relationships.relatedSiteIds
+  const relatedSoilFloodAssessments = selectRelatedFieldAssessments(fieldAssessments.soilFloodAssessments, relatedSiteIds)
+  const relatedUtilityAssessments = selectRelatedFieldAssessments(fieldAssessments.utilityAssessments, relatedSiteIds)
+  const estimateOptions = isEngineerVerified && Array.isArray(selectedAssessment?.alternatives)
+    ? selectedAssessment.alternatives.map((alternative) => ({
+        alternative,
+        calculation: calculateAlternativeEstimate(
+          alternative,
+          costing.approvedRates,
+          selectedAssessment.validatedQuantities || [],
+          costing.taxConfig,
+        ),
+      }))
+    : []
+  const savedEstimates = costing.estimates.filter((estimate) => (
+    (selectedAssessment && estimate.assessmentId === (selectedAssessment.id || selectedAssessment.databaseKey))
+    || (survey && estimate.surveyId === (survey.id || survey.databaseKey))
+  ))
+
+  const saveEstimate = async (option, status) => {
+    if (!user || !departmentId || !organizationId || !option?.calculation?.lines?.length) return
+    const optionId = option.alternative.id
+    setSavingEstimate(`${optionId}:${status}`)
+    setEstimateError('')
+    setEstimateNotice('')
+    try {
+      const saved = await saveCostEstimate(user, {
+        departmentId,
+        organizationId,
+        status,
+        projectId: selectedProject?.projectId || selectedProject?.id || '',
+        assetId: selectedAsset?.assetId || selectedAsset?.id || survey?.assetId || '',
+        surveyId: survey?.id || survey?.databaseKey || '',
+        assignmentId: survey?.assignmentId || '',
+        assessmentId: selectedAssessment?.id || selectedAssessment?.databaseKey || '',
+        alternativeId: option.alternative.id,
+        sourceSurveyUpdatedAt,
+        sourceAssessmentUpdatedAt,
+        calculation: option.calculation,
+        taxConfig: costing.taxConfig,
+      })
+      setEstimateNotice(`${status} estimate ${saved.id} saved with a snapshot of its approved rates and validated quantities.`)
+    } catch (error) {
+      setEstimateError(error?.message || 'Unable to save the cost estimate.')
+    } finally {
+      setSavingEstimate('')
     }
-    return `₹${(val / 100000).toFixed(2)} L`
   }
-
-  const formatCurrency = (val) => {
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val)
-  }
-
-  const exportBoq = () => {
-    const boqData = {
-      project: projectTitle,
-      type: currentRate.label,
-      lengthKm: routeLengthKm,
-      surface: roadSurface,
-      breakdown: {
-        materials: materialCost,
-        structuralPoles: poleCost,
-        insulatorsFittings: insulatorCost,
-        civilExcavationReinstatement: civilCost,
-        laborCommissioning: laborCost,
-        subtotal,
-        contingency,
-        gst,
-        grandTotal,
-      },
-    }
-    const blob = new Blob([JSON.stringify(boqData, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `BOQ-Estimate-${projectTitle.replace(/\s+/g, '-')}.json`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    notify?.('Bill of Quantities (BOQ) exported.')
-  }
+  const routeLength = firstRecordedValue(
+    survey?.routeLengthKm,
+    survey?.measurements?.routeLengthKm,
+    road.routeLengthKm,
+    road.lengthKm,
+  )
 
   return (
     <div className="dashboard-stack">
-      <div className="cost-estimator-layout">
-        {/* Estimator Form */}
-        <section className="panel" style={{ padding: '28px' }}>
-          <div className="panel-heading">
-            <div>
-              <h2>Engineering Cost & BOQ Estimator</h2>
-              <p>Configure project length, terrain type, and materials to compute preliminary capital expenditure.</p>
-            </div>
-            <button
-              className="text-button"
-              onClick={() => {
-                setRouteLengthKm(2.4)
-                setInfraType('underground')
-                setRoadSurface('bituminous')
-                notify?.('Estimator reset to default parameters.')
-              }}
-            >
-              <RotateCcw size={14} /> Reset
-            </button>
+      <section className="panel" style={{ padding: '24px' }}>
+        <div className="panel-heading">
+          <div>
+            <div className="eyebrow">LIVE SURVEY INPUTS</div>
+            <h2>Engineering Cost & BOQ Estimator</h2>
+            <p>Recorded quantities and technical inputs are joined by project, asset, survey, and assessment IDs.</p>
           </div>
+        </div>
+        {(assetsLoading || projectsLoading) && <p role="status">Loading organization-scoped projects and assets…</p>}
+        {!assetsLoading && !projectsLoading && (assetLoadError || projectLoadError) && (
+          <p role="alert" style={{ color: '#b91c1c' }}>{assetLoadError || projectLoadError}</p>
+        )}
+        {!assetsLoading && !projectsLoading && !assetLoadError && !projectLoadError && entityOptions.length === 0 && (
+          <p role="status">No project or infrastructure asset is available for this department.</p>
+        )}
+        {entityOptions.length > 0 && (
+          <label className="form-field" style={{ display: 'block', maxWidth: '650px', marginTop: '16px' }}>
+            <span>Select project or infrastructure asset</span>
+            <select value={selectedEntity?.key || ''} onChange={(event) => {
+              setSelectedEntityKey(event.target.value)
+              setSelectedSurveyId('')
+              setSelectedAssessmentId('')
+            }}>
+              {entityOptions.map((option) => <option key={option.key} value={option.key}>{option.kind} · {option.label}</option>)}
+            </select>
+          </label>
+        )}
 
+        {surveysLoading && <p role="status">Loading organization-scoped submitted survey findings…</p>}
+        {!surveysLoading && surveyLoadError && <p role="alert" style={{ color: '#b91c1c' }}>{surveyLoadError}</p>}
+        {!surveysLoading && !surveyLoadError && !organizationId && (
+          <p role="alert" style={{ color: '#b91c1c' }}>The authenticated organization could not be resolved.</p>
+        )}
+        {!surveysLoading && !surveyLoadError && selectedEntity && relatedSurveys.length === 0 && assignmentsLoading && (
+          <p role="status">Loading assignment relationships to resolve submitted surveys…</p>
+        )}
+        {!surveysLoading && !surveyLoadError && selectedEntity && relatedSurveys.length === 0 && !assignmentsLoading && assignmentsError && (
+          <p role="alert" style={{ color: '#b91c1c' }}>
+            Unable to verify project, asset, and survey relationships: {assignmentsError.message || String(assignmentsError)}
+          </p>
+        )}
+        {!surveysLoading && !surveyLoadError && selectedEntity && relatedSurveys.length === 0 && !assignmentsLoading && !assignmentsError && (
+          <p role="status">No submitted survey is linked to the selected {selectedEntity.kind.toLowerCase()} through its saved project, asset, or assignment IDs.</p>
+        )}
+
+        {relatedSurveys.length > 0 && (
+          <label className="form-field" style={{ display: 'block', maxWidth: '650px', marginTop: '16px' }}>
+            <span>Submitted survey / asset</span>
+            <select value={survey?.databaseKey || survey?.id || ''} onChange={(event) => {
+              setSelectedSurveyId(event.target.value)
+              setSelectedAssessmentId('')
+            }}>
+              {relatedSurveys.map((record) => (
+              <option key={record.databaseKey || record.id} value={record.databaseKey || record.id}>
+                  {record.id} · {record.assetId || 'Asset not recorded'} · {record.area || record.location || 'Location not recorded'}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </section>
+
+      {selectedEntity && (
+        <section className="panel" style={{ padding: '22px' }}>
+          <h3 style={{ marginTop: 0 }}>Saved technical and site inputs</h3>
+          {fieldAssessments.loading && <p role="status">Loading department-scoped site assessments…</p>}
+          {!fieldAssessments.loading && fieldAssessments.error && <p role="alert" style={{ color: '#b91c1c' }}>{fieldAssessments.error}</p>}
+          {!fieldAssessments.loading && !fieldAssessments.error && !relatedSoilFloodAssessments.length && !relatedUtilityAssessments.length && (
+            <p role="status">No separately saved soil/flood or underground utility assessment is linked to this project or asset.</p>
+          )}
           <div className="form-grid">
-            <label htmlFor={titleInputId} className="form-field full-width">
-              <span>Project Title / Location</span>
-              <input
-                id={titleInputId}
-                value={projectTitle}
-                onChange={(e) => setProjectTitle(e.target.value)}
-                placeholder="e.g. Substation Feeder Modernization"
-              />
-            </label>
-
-            <label htmlFor={infraTypeSelectId} className="form-field">
-              <span>Infrastructure Solution Type</span>
-              <select
-                id={infraTypeSelectId}
-                value={infraType}
-                onChange={(e) => setInfraType(e.target.value)}
-              >
-                <option value="underground">Underground XLPE Cabling (11 kV)</option>
-                <option value="abc">Aerial Bundled Cable (ABC)</option>
-                <option value="covered">Covered Conductor System (Tree-wire)</option>
-                <option value="pole_renewal">Tubular Pole & Structural Renewal</option>
-              </select>
-            </label>
-
-            <label htmlFor={routeLengthInputId} className="form-field">
-              <span>Route Length: <b>{routeLengthKm} km</b></span>
-              <input
-                id={routeLengthInputId}
-                type="number"
-                step="0.1"
-                min="0.2"
-                max="50"
-                value={routeLengthKm}
-                onChange={(e) => setRouteLengthKm(Math.max(0.1, parseFloat(e.target.value) || 0.1))}
-              />
-            </label>
-
-            <label htmlFor={roadSurfaceSelectId} className="form-field">
-              <span>Road Surface & Civil Condition</span>
-              <select
-                id={roadSurfaceSelectId}
-                value={roadSurface}
-                onChange={(e) => setRoadSurface(e.target.value)}
-              >
-                <option value="bituminous">Bituminous Asphalt (Standard Urban)</option>
-                <option value="concrete">RCC Concrete Carriageway (Heavy Cutting)</option>
-                <option value="paver">Interlocking Paver Blocks</option>
-                <option value="earthen">Earthen / Unpaved Shoulder</option>
-              </select>
-            </label>
-
-            <label htmlFor={contingencySelectId} className="form-field">
-              <span>Contingency & Field Variations</span>
-              <select
-                id={contingencySelectId}
-                value={contingencyPct}
-                onChange={(e) => setContingencyPct(parseInt(e.target.value, 10))}
-              >
-                <option value="3">3% Minor Contingency</option>
-                <option value="5">5% Standard Utility Variance</option>
-                <option value="10">10% Complex Urban Utility Zone</option>
-              </select>
-            </label>
-
-            <div className="form-field full-width" style={{ marginTop: '8px' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', fontSize: '14px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={includeGST}
-                  onChange={(e) => setIncludeGST(e.target.checked)}
-                />
-                Include 18% Statutory GST on Goods & Civil Contracts
-              </label>
-            </div>
-          </div>
-
-          {/* Itemized BOQ Table */}
-          <div style={{ marginTop: '28px' }}>
-            <h3 style={{ fontFamily: 'var(--serif-font)', fontSize: '18px', color: 'var(--text-heading)', marginBottom: '14px' }}>
-              Itemized Bill of Quantities (BOQ)
-            </h3>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Item Description</th>
-                    <th>Rate / km</th>
-                    <th>Quantity</th>
-                    <th style={{ textAlign: 'right' }}>Total Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><b>Primary Cables / Conductors</b><br /><small style={{ color: 'var(--text-muted)' }}>Cables, jointing kits, end terminations</small></td>
-                    <td>{formatLakhs(currentRate.materialPerKm)}</td>
-                    <td>{routeLengthKm} km</td>
-                    <td style={{ textAlign: 'right', fontWeight: '600' }}>{formatCurrency(materialCost)}</td>
-                  </tr>
-                  <tr>
-                    <td><b>Poles, Chambers & Supporting Hardware</b><br /><small style={{ color: 'var(--text-muted)' }}>Foundations, brackets, cross-arms</small></td>
-                    <td>{formatLakhs(currentRate.polesPerKm)}</td>
-                    <td>{routeLengthKm} km</td>
-                    <td style={{ textAlign: 'right', fontWeight: '600' }}>{formatCurrency(poleCost)}</td>
-                  </tr>
-                  <tr>
-                    <td><b>Insulators & Surge Protection</b><br /><small style={{ color: 'var(--text-muted)' }}>Polymeric disc insulators, surge arresters</small></td>
-                    <td>{formatLakhs(currentRate.insulatorsPerKm)}</td>
-                    <td>{routeLengthKm} km</td>
-                    <td style={{ textAlign: 'right', fontWeight: '600' }}>{formatCurrency(insulatorCost)}</td>
-                  </tr>
-                  <tr>
-                    <td><b>Civil Trenching & Road Restoration</b><br /><small style={{ color: 'var(--text-muted)' }}>Trench excavation ({roadSurface}), sand bedding, warning tape, reinstatement</small></td>
-                    <td>{formatLakhs(currentRate.baseCivilPerKm[roadSurface] || 2500000)}</td>
-                    <td>{routeLengthKm} km</td>
-                    <td style={{ textAlign: 'right', fontWeight: '600' }}>{formatCurrency(civilCost)}</td>
-                  </tr>
-                  <tr>
-                    <td><b>Labor, Stringing & Commissioning</b><br /><small style={{ color: 'var(--text-muted)' }}>Cable laying, tensioning, Megger & VLF Hi-pot testing</small></td>
-                    <td>{formatLakhs(currentRate.laborPerKm)}</td>
-                    <td>{routeLengthKm} km</td>
-                    <td style={{ textAlign: 'right', fontWeight: '600' }}>{formatCurrency(laborCost)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            {relatedSoilFloodAssessments.map((record) => (
+              <div key={`soil-${record.id}`}>
+                <b>{record.id} · Soil &amp; Flood Assessment</b>
+                <CostInput label="Soil type" value={record.soilType} />
+                <CostInput label="Bearing capacity" value={record.bearingCapacity} />
+                <CostInput label="Soil resistivity" value={getVerifiedField(record, 'soilResistivity')} />
+                <CostInput label="Flood risk" value={getVerifiedField(record, 'floodRiskLevel')} />
+                <CostInput label="Drainage adequacy" value={getVerifiedField(record, 'drainageAdequacy')} />
+                <CostInput label="Foundation advice" value={getVerifiedField(record, 'poleFoundationAdvice')} />
+              </div>
+            ))}
+            {relatedUtilityAssessments.map((record) => (
+              <div key={`utility-${record.id}`}>
+                <b>{record.id} · Underground Utility Assessment</b>
+                <CostInput label="Conflict risk" value={getVerifiedField(record, 'overallConflictRisk')} />
+                <CostInput label="Trial pit survey" value={getVerifiedField(record, 'trialPitSurveyDone')} />
+                <CostInput label="GPR completed" value={getVerifiedField(record, 'gprRadarCompleted')} />
+                <CostInput label="Engineer recommendation" value={getVerifiedField(record, 'recommendation')} />
+              </div>
+            ))}
           </div>
         </section>
+      )}
 
-        {/* Cost Summary Sidebar Card */}
-        <aside className="cost-summary-card">
-          <span className="eyebrow">ESTIMATE SUMMARY</span>
-          <h2 style={{ fontFamily: 'var(--serif-font)', fontSize: '20px', margin: '4px 0 14px', color: 'var(--text-heading)' }}>
-            Financial Breakdown
-          </h2>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '14px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--text-muted)' }}>Subtotal (Excl. Tax)</span>
-              <b>{formatCurrency(subtotal)}</b>
+      {survey && (
+        <div className="cost-estimator-layout">
+          <section className="panel" style={{ padding: '24px' }}>
+            <h3 style={{ marginTop: 0 }}>Estimation Inputs</h3>
+            <div className="form-grid">
+              <CostInput label="Project ID" value={selectedProject?.projectId || selectedProject?.id} />
+              <CostInput label="Project name" value={selectedProject?.name || selectedProject?.projectName} />
+              <CostInput label="Infrastructure asset name" value={selectedAsset?.name} />
+              <CostInput label="Survey ID" value={survey.id} />
+              <CostInput label="Asset ID" value={survey.assetId} />
+              <CostInput label="Survey route length (km)" value={routeLength} />
+              <CostInput label="Surveyed road width" value={road.width || road.roadWidth} />
+              <CostInput label="Road classification" value={getVerifiedField(road, 'roadType') || road.roadClassification} />
+              <CostInput label="Road / surface condition" value={getVerifiedField(road, 'roadCondition') || getVerifiedField(road, 'surfaceCondition')} />
+              <CostInput label="Underground utility conflict" value={getVerifiedField(survey.undergroundUtilities, 'overallConflictRisk')} />
+              <CostInput label="Surveyed soil type" value={ground.soilType} />
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--text-muted)' }}>Contingency ({contingencyPct}%)</span>
-              <b>{formatCurrency(contingency)}</b>
+
+            <div style={{ borderTop: '1px solid var(--border-line)', marginTop: '20px', paddingTop: '16px' }}>
+              <h3 style={{ marginTop: 0 }}>Engineer Technical Requirements</h3>
+              {feasibilityLoading && <p role="status">Loading Engineer assessments…</p>}
+              {!feasibilityLoading && feasibilityError && <p role="alert" style={{ color: '#b91c1c' }}>{feasibilityError}</p>}
+              {!feasibilityLoading && !feasibilityError && relatedAssessments.length === 0 && (
+                <p role="status" style={{ color: '#92400e' }}>
+                  <AlertTriangle size={15} style={{ verticalAlign: 'text-bottom' }} /> Pending verification: no matching Engineer assessment is recorded for this asset.
+                </p>
+              )}
+              {relatedAssessments.length > 0 && (
+                <>
+                  {relatedAssessments.length > 1 && (
+                    <label className="form-field" style={{ display: 'block', marginBottom: '14px' }}>
+                      <span>Select Engineer assessment</span>
+                      <select value={selectedAssessment?.databaseKey || selectedAssessment?.id || ''} onChange={(event) => setSelectedAssessmentId(event.target.value)}>
+                        {relatedAssessments.map((assessment) => (
+                          <option key={assessment.databaseKey || assessment.id} value={assessment.databaseKey || assessment.id}>
+                            {assessment.id} · {assessment.status || 'Status not recorded'} · {assessment.proposedSolution || 'Solution not recorded'}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <span className={`status-pill ${isEngineerVerified ? 'green' : 'amber'}`}>
+                    <i /> {assessmentStatus === 'submitted'
+                      ? 'Technical Assessment Submitted · Engineer-verified requirements'
+                      : assessmentStatus === 'approved'
+                        ? 'Engineer-verified requirements'
+                        : assessmentStatus === 'draft'
+                          ? 'Draft · Not used as verified requirements'
+                          : 'Technical Assessment Pending'}
+                  </span>
+                  <div className="form-grid" style={{ marginTop: '14px' }}>
+                    <CostInput label="Recommended solution" value={selectedAssessment.recommendedSolution || selectedAssessment.proposedSolution} />
+                    <CostInput label="Technically suitable alternatives" value={selectedAssessment.technicallySuitableAlternatives || selectedAssessment.suitableAlternatives} />
+                    <CostInput label="Recommendation justification" value={selectedAssessment.recommendationReason} />
+                    <CostInput label="Safety and installation considerations" value={selectedAssessment.safetyInstallationConsiderations} />
+                    <CostInput label="Feasibility verdict" value={selectedAssessment.verdict} />
+                    <CostInput label="Right of Way availability" value={selectedAssessment.rowAvailability} />
+                    <CostInput label="Engineer feeder length (km)" value={selectedAssessment.feederLength} />
+                    <CostInput label="Right of Way available (m)" value={selectedAssessment.rowAvailable} />
+                    <CostInput label="Right of Way required (m)" value={selectedAssessment.rowRequired} />
+                    <CostInput label="Soil bearing capacity" value={selectedAssessment.soilBearingCapacity} />
+                    <CostInput label="Voltage drop assessment" value={selectedAssessment.voltageDropAssessment || selectedAssessment.voltageDropEst} />
+                    <CostInput label="Underground utility conflicts" value={selectedAssessment.undergroundUtilityConflicts} />
+                    <CostInput label="Installation feasibility" value={selectedAssessment.installationFeasibility} />
+                    <CostInput label="Technical limitations" value={selectedAssessment.technicalLimitations} />
+                    <CostInput label="Utility congestion" value={selectedAssessment.utilityCongestionIndex} />
+                    <CostInput label="Technical remarks" value={selectedAssessment.technicalRemarks || selectedAssessment.mitigationNotes || selectedAssessment.notes} />
+                  </div>
+                </>
+              )}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--text-muted)' }}>GST (18%)</span>
-              <b>{includeGST ? formatCurrency(gst) : 'Excluded'}</b>
+          </section>
+
+          <aside className="cost-summary-card">
+            <span className="eyebrow">ESTIMATE STATUS</span>
+            <h2 style={{ fontFamily: 'var(--serif-font)', fontSize: '20px', margin: '4px 0 14px', color: 'var(--text-heading)' }}>
+              {estimateOptions.length ? 'Alternative BOQ estimates' : 'Cost calculation unavailable'}
+            </h2>
+            <p style={{ fontSize: '14px', lineHeight: 1.55, color: 'var(--text-muted)' }}>
+              Estimates use Engineer-validated quantities and currently effective approved Department rates only. Missing rates or measurements remain unresolved; estimates are not final quotations.
+            </p>
+            {!isEngineerVerified && (
+              <p role="status" style={{ color: '#92400e', fontSize: '13px' }}>
+                Engineer verification is pending. Verified technical requirements are not yet available for costing.
+              </p>
+            )}
+            {costing.loading && <p role="status">Loading approved rate catalogue, tax configuration, and saved estimates…</p>}
+            {!costing.loading && costing.error && <p role="alert" style={{ color: '#b91c1c' }}>{costing.error}</p>}
+            {!costing.loading && !costing.error && costing.approvedRates.length === 0 && (
+              <p role="status">No effective approved Department catalogue rates are available. Estimates will identify missing rate codes without substituting prices.</p>
+            )}
+            {estimateError && <p role="alert" style={{ color: '#b91c1c' }}>{estimateError}</p>}
+            {estimateNotice && <p role="status">{estimateNotice}</p>}
+            <div className="detail-note" style={{ marginTop: '16px' }}>
+              Rates are selected by catalogue item code and snapshot with their version IDs. Totals remain unavailable until each line and the existing tax configuration are complete.
             </div>
+          </aside>
+        </div>
+      )}
+      {survey && isEngineerVerified && (
+        <section className="panel" style={{ padding: '22px' }}>
+          <h3 style={{ marginTop: 0 }}>Rate-backed alternative estimates</h3>
+          {estimateOptions.length === 0 && (
+            <p role="status">The submitted assessment has no structured alternative BOQ requirements. No quantity or rate has been inferred.</p>
+          )}
+          {estimateOptions.map(({ alternative, calculation }) => (
+            <article key={alternative.id} style={{ borderTop: '1px solid var(--border-line)', padding: '16px 0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                <div>
+                  <h4 style={{ margin: 0 }}>{alternative.name || 'Unnamed alternative'}{alternative.id === selectedAssessment.recommendedAlternativeId ? ' · Engineer recommendation' : ''}</h4>
+                  <p style={{ margin: '5px 0', color: 'var(--text-muted)' }}>{alternative.justification || 'Option-specific justification not provided.'}</p>
+                </div>
+                <div>
+                  <b>{calculation.finalTotal === null ? 'Total unavailable' : `${calculation.currency} ${calculation.finalTotal.toFixed(2)}`}</b>
+                  <small style={{ display: 'block' }}>{calculation.isComplete ? 'Estimated total including configured tax' : 'Incomplete estimate · not a quotation'}</small>
+                  <small style={{ display: 'block' }}>
+                    Material: {calculation.lines.some((line) => line.rateType === 'Material') ? `${calculation.currency || ''} ${calculation.materialSubtotal.toFixed(2)}` : 'No line recorded'} · Labour: {calculation.lines.some((line) => line.rateType === 'Labour') ? `${calculation.currency || ''} ${calculation.labourSubtotal.toFixed(2)}` : 'No line recorded'} · Other: {calculation.lines.some((line) => line.rateType === 'Other') ? `${calculation.currency || ''} ${calculation.otherChargesSubtotal.toFixed(2)}` : 'No line recorded'}
+                  </small>
+                  <small style={{ display: 'block' }}>
+                    Pre-tax: {calculation.preTaxSubtotal === null ? 'Incomplete' : `${calculation.currency} ${calculation.preTaxSubtotal.toFixed(2)}`} · Tax: {calculation.taxRateBps === null ? 'Not configured' : `${(calculation.taxRateBps / 100).toFixed(2)}%`} · Tax amount: {calculation.taxAmount === null ? 'Unavailable' : `${calculation.currency} ${calculation.taxAmount.toFixed(2)}`}
+                  </small>
+                </div>
+              </div>
+              {calculation.lines.length === 0 ? (
+                <p role="status">No material, labour, or other quantity lines were recorded for this alternative.</p>
+              ) : (
+                <div className="table-scroll" style={{ marginTop: '10px' }}>
+                  <table>
+                    <thead><tr><th>Catalogue item</th><th>Type</th><th>Quantity</th><th>Approved rate</th><th>Subtotal</th><th>Source / status</th></tr></thead>
+                    <tbody>{calculation.lines.map((line, index) => (
+                      <tr key={`${line.itemCode}-${line.quantityId}-${index}`}>
+                        <td>{line.description}<br /><small>{line.itemCode}</small></td>
+                        <td>{line.rateType}</td>
+                        <td>{line.quantity === null ? 'Not validated' : `${line.quantity} ${line.unit}`}</td>
+                        <td>{line.unitRate === null ? 'Not available' : `${line.currency} ${line.unitRate} / ${line.unit}`}</td>
+                        <td>{line.amount === null ? 'Not calculated' : `${line.currency} ${line.amount.toFixed(2)}`}</td>
+                        <td>{line.issue || `Approved catalogue · version ${line.rateVersionId || 'unrecorded'}; survey ${line.quantitySourceId}, ${line.quantitySourcePath}`}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px' }}>
+                <button type="button" className="secondary-button" disabled={savingEstimate !== '' || costing.loading || !calculation.lines.length} onClick={() => saveEstimate({ alternative, calculation }, 'Draft')}>
+                  {savingEstimate === `${alternative.id}:Draft` ? 'Saving…' : 'Save estimate draft'}
+                </button>
+                <button type="button" className="primary-button" disabled={savingEstimate !== '' || costing.loading || !calculation.canFinalize} onClick={() => saveEstimate({ alternative, calculation }, 'Finalized')}>
+                  {savingEstimate === `${alternative.id}:Finalized` ? 'Finalizing…' : 'Finalize estimate'}
+                </button>
+              </div>
+            </article>
+          ))}
+          <h4>Saved estimate snapshots</h4>
+          {costing.loading && <p role="status">Loading previously saved estimates…</p>}
+          {!costing.loading && !costing.error && savedEstimates.length === 0 && <p role="status">No saved estimate is linked to this assessment or survey.</p>}
+          {savedEstimates.map((estimate) => (
+            <p key={estimate.id}>
+              {estimate.id} · {estimate.status}
+              {Number(estimate.sourceSurveyUpdatedAt) !== sourceSurveyUpdatedAt
+                || Number(estimate.sourceAssessmentUpdatedAt) !== sourceAssessmentUpdatedAt
+                ? ' · Outdated — reassessment required'
+                : ''}
+              {' · '}{estimate.generatedAt ? new Date(estimate.generatedAt).toLocaleString() : 'Date not recorded'}
+              {' · '}{estimate.totals?.finalTotal == null ? 'Total incomplete' : `${estimate.currency} ${estimate.totals.finalTotal}`}
+            </p>
+          ))}
+        </section>
+      )}
+      {!survey && selectedEntity && (
+        <section className="panel" style={{ padding: '24px' }}>
+          <h3 style={{ marginTop: 0 }}>Recorded cost inputs</h3>
+          {(surveysLoading || assignmentsLoading) && (
+            <p role="status">Loading survey and assignment relationships; missing survey data cannot yet be confirmed.</p>
+          )}
+          {!surveysLoading && !assignmentsLoading && (surveyLoadError || assignmentsError) && (
+            <p role="alert" style={{ color: '#b91c1c' }}>
+              Unable to verify the survey relationship: {surveyLoadError || assignmentsError.message || String(assignmentsError)}
+            </p>
+          )}
+          {!surveysLoading && !assignmentsLoading && !surveyLoadError && !assignmentsError && relatedAssessments.length > 0 && (
+            <p role="status">A related Engineer assessment is available, but no submitted survey is linked to this selection; survey quantities are unavailable.</p>
+          )}
+          {!surveysLoading && !assignmentsLoading && !surveyLoadError && !assignmentsError && relatedAssessments.length === 0 && (
+            <p role="status">No submitted survey is linked to this selection, so no project quantities are available to review.</p>
+          )}
+          {feasibilityLoading && <p role="status">Loading related Engineer assessments…</p>}
+          {!feasibilityLoading && feasibilityError && <p role="alert" style={{ color: '#b91c1c' }}>{feasibilityError}</p>}
+          <div className="form-grid">
+            <CostInput label="Project ID" value={selectedProject?.projectId || selectedProject?.id || relationships.selectedProjectId} />
+            <CostInput label="Project name" value={selectedProject?.name || selectedProject?.projectName} />
+            <CostInput label="Infrastructure asset ID" value={selectedAsset?.assetId || selectedAsset?.id || relationships.selectedAssetId} />
+            <CostInput label="Infrastructure asset name" value={selectedAsset?.name} />
           </div>
-
-          <div className="cost-summary-total">
-            <small>Total Estimated Capital Cost</small>
-            <strong>{formatLakhs(grandTotal)}</strong>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
-              {formatCurrency(grandTotal)}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <button className="primary-button" onClick={exportBoq}>
-              <Download size={16} /> Export BOQ as JSON
-            </button>
-            <button
-              className="secondary-button"
-              onClick={() => {
-                window.print()
-                notify?.('Printing estimate...')
-              }}
-            >
-              <Printer size={16} /> Print / Save as PDF
-            </button>
-          </div>
-
-          <div style={{ marginTop: '18px', padding: '12px', background: 'var(--surface-subtle)', borderRadius: '8px', fontSize: '12px', color: 'var(--text-muted)', lineHeight: '1.5' }}>
-            <b>Cost Estimator Methodology:</b> Calculations follow Maharashtra State Electricity Distribution Standard Schedule of Rates (SSR 2025–26) for urban distribution infrastructure.
-          </div>
-        </aside>
-      </div>
+          {selectedAssessment && (
+            <>
+              <h4>Engineer technical assessment · {selectedAssessment.id || selectedAssessment.databaseKey}</h4>
+              <div className="form-grid">
+                <CostInput label="Assessment status" value={selectedAssessment.status} />
+                <CostInput label="Technical verdict" value={selectedAssessment.verdict} />
+                <CostInput label="Recommended solution" value={selectedAssessment.recommendedSolution || selectedAssessment.proposedSolution} />
+                <CostInput label="Suitable alternatives" value={selectedAssessment.technicallySuitableAlternatives || selectedAssessment.suitableAlternatives || selectedAssessment.alternatives} />
+                <CostInput label="Recommendation justification" value={selectedAssessment.recommendationReason} />
+                <CostInput label="Safety and installation considerations" value={selectedAssessment.safetyInstallationConsiderations} />
+                <CostInput label="Right of Way availability" value={selectedAssessment.rowAvailability} />
+                <CostInput label="Engineer feeder length (km)" value={selectedAssessment.feederLength} />
+                <CostInput label="Right of Way available (m)" value={selectedAssessment.rowAvailable} />
+                <CostInput label="Right of Way required (m)" value={selectedAssessment.rowRequired} />
+                <CostInput label="Soil bearing capacity" value={selectedAssessment.soilBearingCapacity} />
+                <CostInput label="Voltage drop assessment" value={selectedAssessment.voltageDropAssessment || selectedAssessment.voltageDropEst} />
+                <CostInput label="Underground utility conflicts" value={selectedAssessment.undergroundUtilityConflicts} />
+                <CostInput label="Installation feasibility" value={selectedAssessment.installationFeasibility} />
+                <CostInput label="Technical limitations" value={selectedAssessment.technicalLimitations} />
+                <CostInput label="Utility congestion" value={selectedAssessment.utilityCongestionIndex} />
+                <CostInput label="Technical remarks" value={selectedAssessment.technicalRemarks || selectedAssessment.mitigationNotes || selectedAssessment.notes} />
+              </div>
+            </>
+          )}
+        </section>
+      )}
     </div>
   )
 }

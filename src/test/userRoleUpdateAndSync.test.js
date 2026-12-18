@@ -118,7 +118,7 @@ test('4. Security Rules validation: updated record passes database.rules.json us
     accountStatus: 'active',
   }
 
-  const makeMockNode = (data, uidParam) => ({
+  const makeMockNode = (data) => ({
     hasChild(key) {
       return key in data && data[key] !== undefined && data[key] !== null
     },
@@ -131,7 +131,7 @@ test('4. Security Rules validation: updated record passes database.rules.json us
     },
   })
 
-  const mockNewData = makeMockNode(record, 'test-user-eng-001')
+  const mockNewData = makeMockNode(record)
   const validator = new Function('newData', '$uid', `return Boolean(${userValidateRule})`)
   assert.equal(validator(mockNewData, 'test-user-eng-001'), true)
 })

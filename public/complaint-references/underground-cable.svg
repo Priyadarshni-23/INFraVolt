@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280" role="img" aria-label="Illustrative reference showing an underground electrical cable problem">
+  <rect width="480" height="280" fill="#edf3ec" />
+  <!-- Road surface & cutaway trench -->
+  <rect y="148" width="480" height="132" fill="#cbbca9" />
+  <rect y="148" width="480" height="22" fill="#8b958f" />
+  <!-- Exposed trench pit -->
+  <polygon points="120,170 360,170 338,242 142,242" fill="#7c5d47" stroke="#523b2b" stroke-width="2" />
+  <!-- Warning tape layer -->
+  <rect x="135" y="186" width="210" height="10" fill="#fbbf24" stroke="#92400e" stroke-width="1" stroke-dasharray="10 6" />
+  <!-- Heavy armored underground cable conduit -->
+  <path d="M 35 216 L 195 216 Q 232 216 250 206 L 445 216" fill="none" stroke="#1f2937" stroke-width="12" stroke-linecap="round" />
+  <path d="M 35 216 L 195 216 Q 232 216 250 206 L 445 216" fill="none" stroke="#c77d5a" stroke-width="4" stroke-dasharray="14 6" />
+  <!-- Fault point -->
+  <circle cx="240" cy="212" r="14" fill="#fee2e2" stroke="#dc2626" stroke-width="2.5" />
+  <path d="M 241 203 L 235 213 L 241 213 L 238 221 L 247 210 L 240 210 Z" fill="#dc2626" />
+  <!-- Trench barricade -->
+  <rect x="92" y="122" width="110" height="26" rx="3" fill="#ffffff" stroke="#b91c1c" stroke-width="2" />
+  <line x1="108" y1="122" x2="108" y2="148" stroke="#b91c1c" stroke-width="6" />
+  <line x1="146" y1="122" x2="146" y2="148" stroke="#b91c1c" stroke-width="6" />
+  <line x1="184" y1="122" x2="184" y2="148" stroke="#b91c1c" stroke-width="6" />
+  <rect x="20" y="18" width="204" height="26" rx="13" fill="#29483b" />
+  <text x="122" y="35" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">UNDERGROUND CABLE PROBLEM</text>
+</svg>

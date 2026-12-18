@@ -11,9 +11,12 @@ import {
 } from '../services/firebase/profileService.js'
 import { ROLES, ROLE_WORKSPACE_PATHS } from '../utils/constants.js'
 import {
+  canUseProfileAccessWhenClaimsServiceFails,
   getPostLoginPath,
+  isClaimsServiceUnavailableError,
   mergeProfileWithTokenClaims,
   normalizeAccountStatus,
+  shouldSynchronizeUserClaims,
 } from '../utils/authStatus.js'
 
 test('1. Invalid credentials produce appropriate user-facing errors', () => {
@@ -328,6 +331,43 @@ test('20. Latest database profile overrides stale token role and approval claims
   assert.equal(getPostLoginPath(sessionClaims.accountStatus), '/app')
 })
 
+test('Active operational profiles can use profile access when claim sync is unavailable', () => {
+  for (const role of [ROLES.DEPARTMENT, ROLES.ENGINEER, ROLES.FIELD_SURVEYOR]) {
+    assert.equal(
+      canUseProfileAccessWhenClaimsServiceFails({ role, accountStatus: 'active' }),
+      true,
+    )
+    assert.equal(
+      canUseProfileAccessWhenClaimsServiceFails({ role, accountStatus: 'pending' }),
+      false,
+    )
+  }
+
+  assert.equal(
+    canUseProfileAccessWhenClaimsServiceFails({ role: ROLES.APPLICANT, accountStatus: 'active' }),
+    false,
+  )
+  assert.equal(
+    canUseProfileAccessWhenClaimsServiceFails({ role: ROLES.SUPER_ADMIN, accountStatus: 'active' }),
+    false,
+  )
+})
+
+test('Only claim-service availability failures use the operational profile fallback', () => {
+  for (const code of ['functions/internal', 'functions/not-found', 'functions/unavailable']) {
+    assert.equal(isClaimsServiceUnavailableError({ code }), true)
+  }
+  for (const code of ['functions/permission-denied', 'functions/unauthenticated', 'functions/failed-precondition']) {
+    assert.equal(isClaimsServiceUnavailableError({ code }), false)
+  }
+})
+
+test('Unapproved and applicant profiles do not request portal role claims', () => {
+  assert.equal(shouldSynchronizeUserClaims({ role: ROLES.APPLICANT, accountStatus: 'active' }), false)
+  assert.equal(shouldSynchronizeUserClaims({ role: ROLES.ENGINEER, accountStatus: 'pending' }), false)
+  assert.equal(shouldSynchronizeUserClaims({ role: ROLES.ENGINEER, accountStatus: 'active' }), true)
+})
+
 test('21. Admin user list uses only canonical UID-keyed profiles', () => {
   const users = mapPlatformUsers({
     'firebase-uid-1': {
@@ -354,6 +394,28 @@ test('21. Admin user list uses only canonical UID-keyed profiles', () => {
 
   assert.deepEqual(users.map(({ uid }) => uid), ['firebase-uid-1', 'firebase-uid-2'])
   assert.equal(users.find(({ uid }) => uid === 'firebase-uid-1').status, 'Pending')
+})
+
+test('Admin user list displays trusted department assignments', () => {
+  const users = mapPlatformUsers({
+    'department-uid': {
+      uid: 'department-uid',
+      email: 'department@example.com',
+      role: 'department',
+      accountStatus: 'active',
+      departmentId: 'ED-A',
+      organizationId: 'ORG-A',
+    },
+    'admin-uid': {
+      uid: 'admin-uid',
+      email: 'admin@example.com',
+      role: 'super_admin',
+      accountStatus: 'active',
+    },
+  })
+
+  assert.equal(users.find(({ uid }) => uid === 'department-uid').department, 'ED-A')
+  assert.equal(users.find(({ uid }) => uid === 'admin-uid').department, 'Platform-wide')
 })
 
 test('22. Quick Approve cannot submit Applicant as an approval role', () => {

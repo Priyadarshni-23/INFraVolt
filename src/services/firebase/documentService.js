@@ -31,12 +31,30 @@ import { requireAuthenticatedUid } from './workflowService.js'
 export function classifyStorageError(error, context = {}) {
   const code = String(error?.code || '')
   const msg = error?.message || ''
-  const status = Number(error?.status || (error?.serverResponse ? 404 : 0)) || null
   const serverResponse = typeof error?.serverResponse === 'string'
     ? error.serverResponse
     : (typeof error?.customData?.serverResponse === 'string' ? error.customData.serverResponse : '')
+  const parsedServerStatus = (() => {
+    const match = serverResponse.match(/"code"\s*:\s*(\d{3})/)
+    return match ? Number(match[1]) : 0
+  })()
+  const status = Number(error?.status || error?.status_ || parsedServerStatus || 0) || null
   const bucket = context.bucket || error?.customData?.bucket || 'infra-a5e62.firebasestorage.app'
   const projectId = context.projectId || 'infra-a5e62'
+
+  // 0. App Check failure
+  if (
+    code.startsWith('appCheck/')
+    || code.startsWith('app-check/')
+    || /app[\s_-]?check|exchangeRecaptchaEnterpriseToken/i.test(`${code}\n${msg}\n${serverResponse}`)
+  ) {
+    const err = new Error(
+      'App Check verification failed before Storage upload could complete. Refresh the page and retry, or confirm App Check configuration for this domain.',
+    )
+    err.code = code || 'storage/app-check-failed'
+    err.status = status || 403
+    return err
+  }
 
   // 1. Bucket or Project Not Found / Not Initialized
   if (
@@ -48,7 +66,7 @@ export function classifyStorageError(error, context = {}) {
     || msg.includes('bucket does not exist')
     || msg.includes('The specified bucket does not exist')
     || serverResponse.includes('The specified bucket does not exist')
-    || serverResponse.includes('Not Found')
+    || (status !== 403 && serverResponse.includes('Not Found'))
   ) {
     const err = new Error(
       `Firebase Storage configuration error: The storage bucket "${bucket}" does not exist or has not been initialized in the Firebase project "${projectId}". Open the Firebase Console (Build > Storage) and click "Get Started" to initialize Cloud Storage.`
@@ -349,6 +367,7 @@ export function canUserUploadDocument(currentUser, entityType) {
 
   const role = String(currentUser.role || '').toLowerCase().replace(/[\s-]/g, '_')
   if (role === 'super_admin' || role === 'superadmin' || role === 'platform_administrator') return true
+  if (!getDocumentOwnershipScope(currentUser)) return false
   if (role === 'department' || role === 'department_admin' || role === 'department_administrator') return true
   if (role === 'engineer' || role === 'electrical_engineer') {
     return String(entityType || '').toLowerCase() !== 'departments'
@@ -357,6 +376,39 @@ export function canUserUploadDocument(currentUser, entityType) {
     return ['surveys', 'assignments', 'survey_evidence', 'photos'].includes(entityType.toLowerCase())
   }
   return false
+}
+
+function getDocumentOwnershipScope(user) {
+  const departmentId = String(user?.departmentId || user?.verification?.departmentId || '').trim()
+  const organizationId = String(user?.organizationId || user?.verification?.organizationId || '').trim()
+  return departmentId
+    ? { departmentId }
+    : organizationId
+      ? { organizationId }
+      : null
+}
+
+function getDocumentsQuery(docsRef, currentUser) {
+  const role = String(currentUser?.role || '').toLowerCase().replace(/[\s-]/g, '_')
+  if (['super_admin', 'superadmin', 'platform_administrator'].includes(role)) return docsRef
+
+  const scope = getDocumentOwnershipScope(currentUser)
+  if (scope && ['department', 'department_admin', 'department_administrator', 'engineer', 'electrical_engineer'].includes(role)) {
+    const [scopeField, scopeId] = Object.entries(scope)[0]
+    return query(docsRef, orderByChild(scopeField), equalTo(scopeId))
+  }
+
+  const uid = String(currentUser?.uid || currentUser?.id || '').trim()
+  return uid ? query(docsRef, orderByChild('uploadedBy'), equalTo(uid)) : docsRef
+}
+
+function documentBelongsToUserScope(document, user) {
+  const scope = getDocumentOwnershipScope(user)
+  if (!scope) return false
+  if (scope.departmentId) {
+    return String(document?.departmentId || '').trim() === scope.departmentId
+  }
+  return String(document?.organizationId || '').trim() === scope.organizationId
 }
 
 /**
@@ -373,18 +425,16 @@ export function canUserReadDocument(document, currentUser) {
 
   const role = String(currentUser.role || '').toLowerCase().replace(/[\s-]/g, '_')
   if (role === 'super_admin' || role === 'superadmin' || role === 'platform_administrator') return true
-  if (role === 'department' || role === 'department_admin' || role === 'department_administrator') return true
 
   const callerUid = currentUser.uid || currentUser.id
   if (callerUid && document?.uploadedBy === callerUid) return true
+  if (role === 'department' || role === 'department_admin' || role === 'department_administrator') {
+    return documentBelongsToUserScope(document, currentUser)
+  }
 
   const entityType = String(document?.relatedEntityType || '').toLowerCase()
   if (role === 'engineer' || role === 'electrical_engineer') {
-    return entityType !== 'departments'
-  }
-
-  if (role === 'field_surveyor' || role === 'surveyor') {
-    return ['surveys', 'assignments', 'survey_evidence', 'photos'].includes(entityType)
+    return entityType !== 'departments' && documentBelongsToUserScope(document, currentUser)
   }
 
   return false
@@ -404,10 +454,12 @@ export function canUserDeleteDocument(document, currentUser) {
 
   const role = String(currentUser.role || '').toLowerCase().replace(/[\s-]/g, '_')
   if (role === 'super_admin' || role === 'superadmin') return true
-  if (role === 'department' || role === 'department_admin') return true
 
   const callerUid = currentUser.uid || currentUser.id
   if (callerUid && document.uploadedBy === callerUid) return true
+  if (role === 'department' || role === 'department_admin' || role === 'department_administrator') {
+    return documentBelongsToUserScope(document, currentUser)
+  }
 
   return false
 }
@@ -489,9 +541,7 @@ export async function uploadDocument({
   const actorRole = String(currentUser?.role || 'engineer').toLowerCase().replace(/[\s-]/g, '_')
 
   // Security enforcement: Ordinary users cannot upload documents to another user's account
-  const confirmedTargetUid = targetUserUid
-    ? String(targetUserUid).trim()
-    : (entityType === 'general' && entityId && entityId !== 'DOC-GEN' ? String(entityId).trim() : null)
+  const confirmedTargetUid = targetUserUid ? String(targetUserUid).trim() : null
 
   if (confirmedTargetUid && confirmedTargetUid !== actorUid) {
     const isSuperAdmin = ['super_admin', 'superadmin', 'platform_administrator'].includes(actorRole)
@@ -504,6 +554,12 @@ export async function uploadDocument({
   // Verify caller permissions for the given entity
   if (!canUserUploadDocument(currentUser, entityType)) {
     throw new Error(`User with role "${currentUser?.role || 'engineer'}" is not authorized to upload documents for "${entityType}".`)
+  }
+  const departmentId = String(currentUser?.departmentId || currentUser?.verification?.departmentId || '').trim()
+  const organizationId = String(currentUser?.organizationId || currentUser?.verification?.organizationId || '').trim()
+  const ownershipMetadata = {
+    ...(departmentId ? { departmentId } : {}),
+    ...(organizationId ? { organizationId } : {}),
   }
 
   const fileValidation = validateDocumentFile(file)
@@ -535,6 +591,7 @@ export async function uploadDocument({
     relatedEntityType: cleanType,
     relatedEntityId: cleanEntityId,
     uploadedBy: actorUid,
+    ...ownershipMetadata,
   }
   if (confirmedTargetUid) {
     customMetadata.targetUid = String(confirmedTargetUid).replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -693,6 +750,7 @@ export async function uploadDocument({
     description: metaValidation.description,
     relatedEntityType: metaValidation.entityType,
     relatedEntityId: metaValidation.entityId,
+    ...ownershipMetadata,
     ...(confirmedTargetUid ? { targetUserUid: confirmedTargetUid } : {}),
     uploadedBy: actorUid,
     uploadedByName: actorName,
@@ -785,13 +843,7 @@ export function subscribeDocuments(filterOptions, onData, onError) {
   }
 
   const docsRef = child(ref(database), 'documents')
-  const role = String(filterOptions?.currentUser?.role || '').toLowerCase().replace(/[\s-]/g, '_')
-  const surveyorUid = ['field_surveyor', 'surveyor'].includes(role)
-    ? String(filterOptions?.currentUser?.uid || '').trim()
-    : ''
-  const docsQuery = surveyorUid
-    ? query(docsRef, orderByChild('uploadedBy'), equalTo(surveyorUid))
-    : docsRef
+  const docsQuery = getDocumentsQuery(docsRef, filterOptions?.currentUser)
   const unsubscribe = onValue(
     docsQuery,
     (snapshot) => {
@@ -836,13 +888,7 @@ export async function getAllDocuments(options = {}) {
 
   try {
     const docsRef = child(ref(database), 'documents')
-    const role = String(options.currentUser?.role || '').toLowerCase().replace(/[\s-]/g, '_')
-    const surveyorUid = ['field_surveyor', 'surveyor'].includes(role)
-      ? String(options.currentUser?.uid || '').trim()
-      : ''
-    const docsQuery = surveyorUid
-      ? query(docsRef, orderByChild('uploadedBy'), equalTo(surveyorUid))
-      : docsRef
+    const docsQuery = getDocumentsQuery(docsRef, options.currentUser)
     const snap = await get(docsQuery)
     let docs = snapshotToArray(snap)
 
@@ -938,7 +984,7 @@ export async function deleteDocument(documentId, currentUser = null) {
       await set(docRef, null)
 
       // Also clean up mirrored user profile reference if present
-      const targetUid = existing.targetUserUid || (existing.relatedEntityType === 'general' ? existing.relatedEntityId : null)
+      const targetUid = existing.targetUserUid
       if (targetUid) {
         try {
           const userDocRef = child(ref(database), `users/${targetUid}/documents/${documentId}`)

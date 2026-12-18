@@ -5,22 +5,35 @@ import {
   orderByChild,
   query,
   ref,
+  runTransaction,
   set,
   update,
 } from 'firebase/database'
 import { auth, database } from './firebaseConfig.js'
 import { getInfrastructure } from './infrastructureService.js'
-import { classifyDatabaseError } from './profileService.js'
+import {
+  classifyDatabaseError,
+  getAuthoritativeOrgIdFromDepartment,
+} from './profileService.js'
 import {
   createAuditLog,
   getCollection,
   getRecord,
   snapshotToArray,
 } from './dbService.js'
-import { requireAuthenticatedUid } from './workflowService.js'
+import {
+  getApprovedSurveyAssessmentContext,
+  requireAuthenticatedUid,
+} from './workflowService.js'
 import { createNotification } from './notificationService.js'
 import { getApprovedDepartment, getVerifiedUserDepartmentId } from './ownershipService.js'
 import { getProject } from './projectService.js'
+import { isProjectAssetRelationshipValid } from './projectAssetRelationship.js'
+import {
+  extractSurveyQuantitySources,
+  validateEngineerQuantity,
+  validateAssessmentAlternatives,
+} from '../../utils/engineeringQuantityUtils.js'
 
 /**
  * Permissible feasibility verdicts.
@@ -46,7 +59,7 @@ export const VALID_FEASIBILITY_VERDICTS = [
  * @returns {'FEASIBLE' | 'MITIGATION_REQUIRED' | 'NOT_FEASIBLE' | 'PENDING' | 'UNKNOWN'}
  */
 export function classifyFeasibilityVerdict(record) {
-  if (!record) return 'FEASIBLE'
+  if (!record) return 'PENDING'
   const v = String(record.verdict || record.technicalFeasibility || '').trim().toLowerCase()
   const s = String(record.status || '').trim().toLowerCase()
 
@@ -60,11 +73,20 @@ export function classifyFeasibilityVerdict(record) {
     return 'NOT_FEASIBLE'
   }
   if (
+    v === 'pending review' ||
+    s === 'draft' ||
+    s === 'submitted' ||
+    s === 'pending' ||
+    s === 'pending review'
+  ) {
+    return 'PENDING'
+  }
+  if (
     v === 'mitigation_required' ||
     v === 'feasible with mitigation' ||
     v.includes('mitigation') ||
     v.includes('constraints') ||
-    v.includes('conditional')
+    v.includes('condition')
   ) {
     return 'MITIGATION_REQUIRED'
   }
@@ -76,7 +98,7 @@ export function classifyFeasibilityVerdict(record) {
   ) {
     return 'FEASIBLE'
   }
-  return 'FEASIBLE'
+  return v || s ? 'UNKNOWN' : 'PENDING'
 }
 
 /**
@@ -88,6 +110,320 @@ export const VALID_FEASIBILITY_STATUSES = [
   'Approved',
   'Archived',
 ]
+
+export const TECHNICAL_ASSESSMENT_VERDICTS = [
+  'Technically Feasible',
+  'Feasible with Conditions',
+  'Not Feasible',
+]
+
+const pendingTechnicalAssessments = new Set()
+
+export function getTechnicalAssessmentId(surveyId) {
+  const source = String(surveyId || '').trim()
+  if (!source) throw new Error('Survey ID is required.')
+  let hash = 2166136261
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  const safeId = source.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)
+  return `TA-${(hash >>> 0).toString(36)}-${safeId}`
+}
+
+export function validateTechnicalAssessmentPayload(data, { submit = false } = {}) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Technical assessment details are required.')
+  }
+  if (!submit) return
+
+  const requiredFields = [
+    ['rowAvailability', 'Right of Way availability'],
+    ['soilBearingCapacity', 'Soil Bearing Capacity'],
+    ['voltageDropAssessment', 'Voltage drop assessment'],
+    ['undergroundUtilityConflicts', 'Underground utility conflicts'],
+    ['installationFeasibility', 'Installation feasibility'],
+    ['technicalLimitations', 'Technical limitations'],
+    ['verdict', 'Overall feasibility verdict'],
+    ['recommendationReason', 'Reason for the recommendation'],
+    ['safetyInstallationConsiderations', 'Safety and installation considerations'],
+  ]
+  for (const [field, label] of requiredFields) {
+    const value = data[field]
+    if (Array.isArray(value) ? value.length === 0 : !String(value ?? '').trim()) {
+      throw new Error(`${label} is required before submitting the technical assessment.`)
+    }
+    const structuredAlternatives = Array.isArray(data.alternatives) ? data.alternatives : []
+    const suitableAlternatives = structuredAlternatives.filter((alternative) => (
+      alternative && ['suitable', 'recommended'].includes(alternative.designation)
+    ))
+    const legacyAlternatives = Array.isArray(data.technicallySuitableAlternatives)
+      ? data.technicallySuitableAlternatives
+      : String(data.technicallySuitableAlternatives || '').split(/\r?\n/).filter((value) => value.trim())
+    if (!suitableAlternatives.length && !legacyAlternatives.length) {
+      throw new Error('Technically suitable alternative solutions are required before submitting the technical assessment.')
+    }
+    if (!String(data.recommendedAlternativeId || '').trim() && !String(data.recommendedSolution || '').trim()) {
+      throw new Error('Recommended infrastructure solution is required before submitting the technical assessment.')
+    }
+  }
+  if (!TECHNICAL_ASSESSMENT_VERDICTS.includes(data.verdict)) {
+    throw new Error('Select a valid overall feasibility verdict.')
+  }
+  const recommendedAlternativeId = String(data.recommendedAlternativeId || '').trim()
+  if (recommendedAlternativeId) {
+    const recommendedAlternative = (Array.isArray(data.alternatives) ? data.alternatives : [])
+      .find((alternative) => String(alternative?.id || '') === recommendedAlternativeId)
+    if (!recommendedAlternative) {
+      throw new Error('Select a recommended alternative that exists in this assessment.')
+    }
+    if (!['suitable', 'recommended'].includes(recommendedAlternative.designation)) {
+      throw new Error('Only a technically suitable alternative can be recommended.')
+    }
+  }
+  if (!['Available', 'Restricted', 'Unavailable'].includes(data.rowAvailability)) {
+    throw new Error('Select a valid Right of Way availability status.')
+  }
+  if (data.rowAvailable !== '' && data.rowAvailable !== null && data.rowAvailable !== undefined) {
+    const width = Number(data.rowAvailable)
+    if (!Number.isFinite(width) || width <= 0) {
+      throw new Error('Measured available Right of Way must be a positive number.')
+    }
+  }
+}
+
+function snapshotForAssessmentHistory(record) {
+  return Object.fromEntries(
+    Object.entries(record).filter(([field]) => field !== 'history'),
+  )
+}
+
+async function saveSurveyTechnicalAssessment(surveyId, data, currentUser, status) {
+  const engineerUid = requireAuthenticatedUid(currentUser)
+  assertEngineerOrAdmin(currentUser)
+  validateTechnicalAssessmentPayload(data, { submit: status === 'Submitted' })
+  assertDatabase()
+
+  const lockKey = `${engineerUid}:${surveyId}`
+  if (pendingTechnicalAssessments.has(lockKey)) {
+    throw new Error(`Technical assessment for survey '${surveyId}' is already being saved.`)
+  }
+  pendingTechnicalAssessments.add(lockKey)
+
+  try {
+    const { survey, assignment, actor, projectId } = await getApprovedSurveyAssessmentContext(surveyId, currentUser)
+    const asset = await getInfrastructure(survey.assetId)
+    if (!asset || asset.departmentId !== actor.departmentId) {
+      const error = new Error('The survey asset does not belong to the authenticated Engineer’s department.')
+      error.code = 'permission-denied'
+      throw error
+    }
+    await getApprovedDepartment(actor.departmentId)
+    if (projectId) {
+      const project = await getProject(projectId)
+      if (!isProjectAssetRelationshipValid({
+        project,
+        projectKey: projectId,
+        asset,
+        assetKey: survey.assetId,
+        departmentId: actor.departmentId,
+        organizationId: actor.organizationId,
+      })) {
+        const error = new Error('The linked project and survey asset must share the owning department and have no conflicting asset link.')
+        error.code = 'permission-denied'
+        throw error
+      }
+    }
+    const surveyQuantitySources = extractSurveyQuantitySources(survey)
+    const sourceByPath = new Map(surveyQuantitySources.map((source) => [source.sourcePath, source]))
+    const quantityIds = new Set()
+    const validatedQuantities = (data.validatedQuantities || []).map((quantity) => {
+      const source = sourceByPath.get(String(quantity.sourcePath || ''))
+      if (!source || String(quantity.sourceRecordId || '') !== String(survey.id)) {
+        throw new Error('Engineer-validated quantities must reference a measurement saved on the linked survey.')
+      }
+      if (Number(quantity.sourceValue) !== source.sourceValue
+        || String(quantity.sourceUnit || '') !== source.sourceUnit) {
+        throw new Error('Survey quantity source value or unit changed. Reload the survey and validate it again.')
+      }
+      const quantityId = String(quantity.id || '').trim()
+      if (!quantityId || quantityIds.has(quantityId)) {
+        throw new Error('Each Engineer-validated quantity must have a unique ID.')
+      }
+      quantityIds.add(quantityId)
+      const isUnvalidatedDraft = status === 'Draft'
+        && (quantity.validatedValue === '' || quantity.validatedValue === null || quantity.validatedValue === undefined)
+      if (status === 'Submitted' && (quantity.validatedValue === '' || quantity.validatedValue === null || quantity.validatedValue === undefined)) {
+        throw new Error('Enter and validate every quantity before submitting the technical assessment.')
+      }
+      const validated = isUnvalidatedDraft
+        ? { validatedValue: null, unit: String(quantity.unit || '') }
+        : validateEngineerQuantity(source, quantity.validatedValue, quantity.unit)
+      return {
+        id: quantityId,
+        label: source.label,
+        sourceRecordId: source.sourceRecordId,
+        sourcePath: source.sourcePath,
+        sourceValue: source.sourceValue,
+        sourceUnit: source.sourceUnit,
+        validatedValue: validated.validatedValue,
+        unit: validated.unit,
+        validatedByUid: isUnvalidatedDraft ? null : engineerUid,
+        validatedAt: isUnvalidatedDraft ? null : Date.now(),
+      }
+    })
+    const rawAlternatives = Array.isArray(data.alternatives)
+      ? data.alternatives
+      : (Array.isArray(data.technicallySuitableAlternatives)
+        ? data.technicallySuitableAlternatives
+        : String(data.technicallySuitableAlternatives || '').split(/\r?\n/).filter((value) => value.trim()))
+    const alternatives = status === 'Submitted'
+      ? validateAssessmentAlternatives(rawAlternatives, validatedQuantities)
+      : rawAlternatives
+        .map((alternative, index) => {
+          if (typeof alternative === 'string') {
+            const name = alternative.trim()
+            return name ? { id: `legacy-${index}`, name, designation: 'suitable', requiredMaterials: [], requiredWorkActivities: [], otherCharges: [] } : null
+          }
+          return alternative && typeof alternative === 'object'
+            ? {
+              ...alternative,
+              id: String(alternative.id || `alternative-${index}`),
+              name: String(alternative.name || '').trim(),
+              requiredMaterials: Array.isArray(alternative.requiredMaterials) ? alternative.requiredMaterials : [],
+              requiredWorkActivities: Array.isArray(alternative.requiredWorkActivities) ? alternative.requiredWorkActivities : [],
+              otherCharges: Array.isArray(alternative.otherCharges) ? alternative.otherCharges : [],
+            }
+            : null
+        })
+        .filter(Boolean)
+    const recommendedAlternative = alternatives.find((alternative) => (
+      alternative.id === String(data.recommendedAlternativeId || '')
+    ))
+    if (data.recommendedAlternativeId && !recommendedAlternative) {
+      throw new Error('Select a recommended alternative that exists in this assessment.')
+    }
+    if (recommendedAlternative && !['suitable', 'recommended'].includes(recommendedAlternative.designation)) {
+      throw new Error('Only a technically suitable alternative can be recommended.')
+    }
+
+    const ownedRecords = await getCollection('feasibility', {
+      orderBy: 'engineerUid',
+      equalTo: engineerUid,
+    })
+    const linkedRecord = ownedRecords
+      .filter((record) => String(record.surveyId || '') === String(survey.id))
+      .sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0))[0]
+    const id = linkedRecord?.id || getTechnicalAssessmentId(survey.id)
+    const targetRef = child(ref(database), `feasibility/${id}`)
+    const now = Date.now()
+    const legacyAlternativeNames = alternatives
+      .filter((alternative) => ['suitable', 'recommended'].includes(alternative.designation))
+      .map((alternative) => alternative.name)
+    const assessmentFields = {
+      assessmentType: 'technical_assessment',
+      surveyId: survey.id,
+      sourceSurveyUpdatedAt: Number(survey.updatedAt || survey.submittedAt || 0),
+      assignmentId: assignment.id,
+      assetId: survey.assetId,
+      projectId: projectId || null,
+      departmentId: actor.departmentId,
+      organizationId: actor.organizationId,
+      engineerUid,
+      engineerName: actor.profile.displayName || actor.profile.name || auth?.currentUser?.displayName || 'Engineer',
+      rowAvailability: String(data.rowAvailability || '').trim(),
+      rowAvailable: data.rowAvailable === '' || data.rowAvailable === null || data.rowAvailable === undefined
+        ? null
+        : Number(data.rowAvailable),
+      soilBearingCapacity: String(data.soilBearingCapacity || '').trim(),
+      voltageDropAssessment: String(data.voltageDropAssessment || '').trim(),
+      voltageDropEst: String(data.voltageDropAssessment || '').trim(),
+      undergroundUtilityConflicts: String(data.undergroundUtilityConflicts || '').trim(),
+      installationFeasibility: String(data.installationFeasibility || '').trim(),
+      technicalLimitations: String(data.technicalLimitations || '').trim(),
+      verdict: String(data.verdict || '').trim(),
+      recommendedSolution: recommendedAlternative?.name || String(data.recommendedSolution || '').trim(),
+      proposedSolution: recommendedAlternative?.name || String(data.recommendedSolution || '').trim(),
+      recommendedAlternativeId: recommendedAlternative?.id || null,
+      alternatives,
+      validatedQuantities,
+      technicallySuitableAlternatives: legacyAlternativeNames,
+      recommendationReason: String(data.recommendationReason || '').trim(),
+      safetyInstallationConsiderations: String(data.safetyInstallationConsiderations || '').trim(),
+      technicalRemarks: String(data.technicalRemarks || '').trim(),
+      notes: String(data.technicalRemarks || '').trim(),
+      status,
+      updatedByUid: engineerUid,
+      updatedAt: now,
+      ...(status === 'Submitted' ? { submittedAt: now } : {}),
+    }
+
+    const result = await runTransaction(targetRef, (currentValue) => {
+      const existing = currentValue && typeof currentValue === 'object' ? currentValue : null
+      if (existing && (
+        existing.surveyId !== survey.id
+        || existing.assignmentId !== assignment.id
+        || existing.assetId !== survey.assetId
+        || existing.departmentId !== actor.departmentId
+        || existing.organizationId !== actor.organizationId
+        || existing.engineerUid !== engineerUid
+      )) {
+        return
+      }
+
+      const history = { ...(existing?.history || {}) }
+      const lastSubmittedAt = existing?.lastSubmittedAt || existing?.submittedAt || null
+      if (existing) {
+        const revisionNumber = Object.keys(history).length + 1
+        history[`revision_${String(revisionNumber).padStart(4, '0')}`] = {
+          ...snapshotForAssessmentHistory(existing),
+          archivedAt: now,
+          archivedByUid: engineerUid,
+        }
+      }
+      return {
+        ...(existing || {}),
+        ...assessmentFields,
+        id,
+        createdByUid: existing?.createdByUid || engineerUid,
+        createdAt: existing?.createdAt || now,
+        submittedAt: status === 'Submitted' ? now : null,
+        lastSubmittedAt: status === 'Submitted' ? now : lastSubmittedAt,
+        history,
+      }
+    }, { applyLocally: false })
+
+    if (!result.committed) {
+      const error = new Error('The technical assessment could not be saved because its survey link or ownership changed.')
+      error.code = 'permission-denied'
+      throw error
+    }
+    const saved = { id, ...result.snapshot.val() }
+    createAuditLog({
+      action: status === 'Submitted' ? 'TECHNICAL_ASSESSMENT_SUBMITTED' : 'TECHNICAL_ASSESSMENT_DRAFT_SAVED',
+      targetId: id,
+      targetType: 'feasibility',
+      details: `Technical assessment for survey ${survey.id} saved as ${status}.`,
+      actorUid: engineerUid,
+      actorName: assessmentFields.engineerName,
+      actorRole: 'engineer',
+      status: 'Completed',
+    }).catch((error) => console.warn('[feasibilityService] Technical assessment audit log skipped:', error?.message))
+    return saved
+  } catch (error) {
+    throw classifyDatabaseError(error, { path: 'feasibility', resourceLabel: 'feasibility assessments' })
+  } finally {
+    pendingTechnicalAssessments.delete(lockKey)
+  }
+}
+
+export function saveTechnicalAssessmentDraft(surveyId, data, currentUser = null) {
+  return saveSurveyTechnicalAssessment(surveyId, data, currentUser, 'Draft')
+}
+
+export function submitTechnicalAssessment(surveyId, data, currentUser = null) {
+  return saveSurveyTechnicalAssessment(surveyId, data, currentUser, 'Submitted')
+}
 
 /**
  * Validates that Firebase Realtime Database is configured.
@@ -209,7 +545,7 @@ export function subscribeFeasibility(onData, onError, options = {}) {
       onData(list)
     },
     (err) => {
-      const classified = classifyDatabaseError(err)
+      const classified = classifyDatabaseError(err, { path: 'feasibility', resourceLabel: 'feasibility assessments' })
       if (onError) onError(classified)
       else console.error('[feasibilityService] subscribeFeasibility error:', classified)
     },
@@ -241,7 +577,7 @@ export async function createFeasibilityAssessment(data, currentUser = null) {
     error.code = 'permission-denied'
     throw error
   }
-  await getApprovedDepartment(asset.departmentId)
+  const approvedDepartment = await getApprovedDepartment(asset.departmentId)
 
   const normalizedRole = (currentUser?.role || currentUser?.rawRole || '').toLowerCase().replace(/-/g, '_')
   const departmentId = await getVerifiedUserDepartmentId(currentUser, {
@@ -250,9 +586,17 @@ export async function createFeasibilityAssessment(data, currentUser = null) {
   })
 
   if (data.projectId) {
-    const project = await getProject(String(data.projectId).trim())
-    if (!project || project.assetId !== data.assetId.trim() || project.departmentId !== departmentId) {
-      const error = new Error('The selected project must reference the same asset and owning department.')
+    const projectId = String(data.projectId).trim()
+    const project = await getProject(projectId)
+    if (!isProjectAssetRelationshipValid({
+      project,
+      projectKey: projectId,
+      asset,
+      assetKey: data.assetId.trim(),
+      departmentId,
+      organizationId: getAuthoritativeOrgIdFromDepartment(approvedDepartment),
+    })) {
+      const error = new Error('The selected project and asset must share the owning department and have no conflicting asset link.')
       error.code = 'permission-denied'
       throw error
     }
@@ -321,7 +665,7 @@ export async function createFeasibilityAssessment(data, currentUser = null) {
 
     return payload
   } catch (error) {
-    throw classifyDatabaseError(error)
+    throw classifyDatabaseError(error, { path: 'feasibility', resourceLabel: 'feasibility assessments' })
   }
 }
 
@@ -447,7 +791,7 @@ export async function updateFeasibilityAssessment(id, updates, currentUser = nul
 
     return payload
   } catch (error) {
-    throw classifyDatabaseError(error)
+    throw classifyDatabaseError(error, { path: 'feasibility', resourceLabel: 'feasibility assessments' })
   }
 }
 

@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 
 export default defineConfig({
   server: {

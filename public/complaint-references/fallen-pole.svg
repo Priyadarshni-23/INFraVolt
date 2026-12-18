@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280" role="img" aria-label="Illustrative reference showing a fallen electricity pole">
+  <rect width="480" height="280" fill="#edf3ec" />
+  <rect y="216" width="480" height="64" fill="#d8e1d6" />
+  <line x1="0" y1="216" x2="480" y2="216" stroke="#8ea093" stroke-width="2" />
+  <!-- Broken concrete stump in ground -->
+  <polygon points="108,220 112,172 126,180 128,220" fill="#6f7b74" stroke="#3c4a43" stroke-width="2" />
+  <!-- Fallen pole angled across roadway -->
+  <g transform="rotate(-12 140 198)">
+    <rect x="135" y="182" width="228" height="16" rx="3" fill="#77847d" stroke="#3c4a43" stroke-width="2" />
+    <rect x="330" y="158" width="8" height="64" rx="2" fill="#4f5e56" />
+    <circle cx="334" cy="166" r="4.5" fill="#c77d5a" />
+    <circle cx="334" cy="190" r="4.5" fill="#c77d5a" />
+    <circle cx="334" cy="214" r="4.5" fill="#c77d5a" />
+  </g>
+  <!-- Downed conductor cables -->
+  <path d="M 30 92 Q 190 140 342 152" fill="none" stroke="#374151" stroke-width="2.2" />
+  <path d="M 30 114 Q 210 195 385 212" fill="none" stroke="#b91c1c" stroke-width="2.4" stroke-dasharray="7 4" />
+  <!-- Hazard marker -->
+  <polygon points="402,216 419,184 436,216" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.5" />
+  <line x1="419" y1="194" x2="419" y2="206" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" />
+  <circle cx="419" cy="211" r="1.6" fill="#ffffff" />
+  <rect x="20" y="18" width="152" height="26" rx="13" fill="#29483b" />
+  <text x="96" y="35" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">FALLEN ELECTRIC POLE</text>
+</svg>

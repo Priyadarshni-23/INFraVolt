@@ -47,15 +47,14 @@ import {
   assignUserToDepartment,
   filterDepartmentFieldSurveyors,
   resolveCallerScope,
-  isExplicitOrganizationRecord,
-  getAuthoritativeOrgIdFromDepartment,
 } from '../services/firebase/profileService.js'
 import {
   createSurveyAssignment,
   reviewSurvey,
   subscribeAssignments,
   subscribeSurveys,
-  updateAssignmentStatus,
+  getSurveyAssignmentAction,
+  prepareSurveyAssignment,
 } from '../services/firebase/workflowService.js'
 import {
   subscribeInfrastructure,
@@ -67,7 +66,6 @@ import {
   subscribeDepartments,
   createDepartment,
   updateDepartment,
-  associateDepartmentWithOrganization,
   fetchUserApprovedOrganization,
 } from '../services/firebase/departmentService.js'
 import {
@@ -112,20 +110,22 @@ import {
   portalConfigs,
 } from './portalData.js'
 
-import GisMapModule from './components/GisMapModule.jsx'
 import OptionComparatorModule from './components/OptionComparatorModule.jsx'
 import CostEstimatorModule from './components/CostEstimatorModule.jsx'
+import RateCatalogueModule from './components/RateCatalogueModule.jsx'
 import PriorityEngineModule from './components/PriorityEngineModule.jsx'
 import ReportGeneratorModule from './components/ReportGeneratorModule.jsx'
 import ProjectManagementModule from './components/ProjectManagementModule.jsx'
 import DocumentManagerModule from './components/DocumentManagerModule.jsx'
 import VerificationDashboard from './components/VerificationDashboard.jsx'
+import SuperAdminComplaintsModule from './components/SuperAdminComplaintsModule.jsx'
+import DepartmentComplaintsModule from './components/DepartmentComplaintsModule.jsx'
+import EngineerComplaintWorkOrdersModule from './components/EngineerComplaintWorkOrdersModule.jsx'
+import SurveyorComplaintWorkOrdersModule from './components/SurveyorComplaintWorkOrdersModule.jsx'
 import {
   ApprovalHistoryView,
   AssignedSurveyorsView,
   SoilAndFloodAssessmentView,
-  TechnicalFeasibilityChecker,
-  TechnicalRemarksView,
   UndergroundUtilityAssessmentView,
 } from './components/EngineerModules.jsx'
 import {
@@ -135,7 +135,6 @@ import {
   SurveyorSubmissionView,
 } from './components/SurveyorModules.jsx'
 import { isSafeSurveyPhotoDataUrl } from './components/surveyPhotoStorage.js'
-
 import './portal.css'
 
 const moduleTitles = {
@@ -143,12 +142,15 @@ const moduleTitles = {
   departments: 'Departments',
   users: 'User directory',
   approvals: 'Approval queue',
+  'citizen-complaints': 'Citizen Complaints',
+  'complaint-work-orders': 'Complaint Work Orders',
   subscriptions: 'Organization Subscriptions',
   subscription: 'Subscription & Plan',
   infrastructure: 'Infrastructure Registry',
-  'gis-map': 'GIS Infrastructure Map',
   comparator: 'Option Comparator',
   'cost-estimator': 'Cost Estimator',
+  'rate-catalogue': 'Material & Labour Rate Catalogue',
+  'rate-approvals': 'Rate approvals',
   'priority-engine': 'Priority Engine',
   risk: 'Priority & Risk Engine',
   engineers: 'Engineer directory',
@@ -163,11 +165,8 @@ const moduleTitles = {
   assessment: 'Infrastructure Inspection',
   inspection: 'Infrastructure Inspection',
   surveyors: 'Assigned Surveyors',
-  feasibility: 'Technical Feasibility',
   underground: 'Underground Utilities',
   'soil-flood': 'Soil & Flood Assessment',
-  recommendations: 'Recommendation Validation',
-  'technical-remarks': 'Technical Remarks',
   'approval-history': 'Approval History',
   'street-details': 'Street Details',
   'gps-location': 'GPS Location',
@@ -204,13 +203,10 @@ const iconByStat = {
 }
 
 function PortalWorkspace({ role }) {
-  if (typeof window !== 'undefined') {
-    window.__PORTAL_WORKSPACE_VERSION__ = 'INFRAVOLT-DEBUG-2026-11-26-01'
-  }
   const config = portalConfigs[role]
   const location = useLocation()
   const navigate = useNavigate()
-  const { user, claims, logout, isLoading: isAuthLoading, profileError, profileErrorCode, refreshSession } = useAuth()
+  const { user, claims, logout, isLoading: isAuthLoading, profileError } = useAuth()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('All status')
@@ -262,10 +258,11 @@ function PortalWorkspace({ role }) {
   const [currentTime] = useState(() => Date.now())
   const [activeSearch, setActiveSearch] = useState('')
   const [realtimeUsers, setRealtimeUsers] = useState([])
-  const [usersLoading, setUsersLoading] = useState(false)
-  const [usersError, setUsersError] = useState(null)
+  const [usersQueryResult, setUsersQueryResult] = useState({ key: '', error: null })
   const [realtimeAssignments, setRealtimeAssignments] = useState([])
   const [realtimeSurveys, setRealtimeSurveys] = useState([])
+  const [surveysLoading, setSurveysLoading] = useState(true)
+  const [surveysError, setSurveysError] = useState(null)
   const [activeSurveySelection, setActiveSurveySelection] = useState(null)
   const [realtimeInfrastructure, setRealtimeInfrastructure] = useState([])
   const [realtimeProjects, setRealtimeProjects] = useState([])
@@ -392,6 +389,18 @@ function PortalWorkspace({ role }) {
     return callerDeptId || callerOrgId || ''
   }, [isSuperAdmin, callerDeptId, callerOrgId])
 
+  const usersQueryKey = [
+    role,
+    user?.uid || '',
+    authenticatedDepartmentId || '',
+    callerDeptId || '',
+    callerOrgId || '',
+  ].join(':')
+  const usersQueryRequired = role === 'super-admin'
+    || ((role === 'department' || role === 'engineer') && Boolean(authenticatedDepartmentId))
+  const usersLoading = usersQueryRequired && usersQueryResult.key !== usersQueryKey
+  const usersError = usersQueryResult.key === usersQueryKey ? usersQueryResult.error : null
+
   const effectiveProjectsLoading = useMemo(() => {
     if (isSuperAdmin) return projectsLoading
     if (!authenticatedDepartmentId) return orgResolveLoading
@@ -507,26 +516,19 @@ function PortalWorkspace({ role }) {
 
   useEffect(() => {
     if (role === 'super-admin') {
-      setUsersLoading(true)
-      setUsersError(null)
       return subscribePlatformUsers(
         (users) => {
           setRealtimeUsers(users)
-          setUsersLoading(false)
-          setUsersError(null)
+          setUsersQueryResult({ key: usersQueryKey, error: null })
         },
         (error) => {
           console.error('Unable to load live users for Super Admin:', error)
-          setUsersError(error)
-          setUsersLoading(false)
+          setUsersQueryResult({ key: usersQueryKey, error })
           setToast(error.message || 'Unable to load platform users.')
         },
       )
     }
     if ((role === 'department' || role === 'engineer') && authenticatedDepartmentId) {
-      setUsersLoading(true)
-      setUsersError(null)
-
       const targetParam = {}
       if (callerDeptId) {
         targetParam.departmentId = callerDeptId
@@ -556,28 +558,22 @@ function PortalWorkspace({ role }) {
             hasError: meta.hasError,
           })
           setRealtimeUsers(users)
-          setUsersLoading(false)
           // Independent query error handling:
           // A successful query must not erase another query's permission error.
-          if (meta.orgError || meta.deptError) {
-            setUsersError(meta.orgError || meta.deptError)
-          } else {
-            setUsersError(null)
-          }
+          setUsersQueryResult({ key: usersQueryKey, error: meta.orgError || meta.deptError || null })
         },
-        (error, meta = {}) => {
+        (error) => {
           logDiagnostic('PORTAL_ON_USERS_ERROR', {
             errorCode: error?.code,
             errorMessage: error?.message,
           })
           console.warn('[PortalWorkspace] Unable to load department users:', error?.message)
-          setUsersError(error)
-          setUsersLoading(false)
+          setUsersQueryResult({ key: usersQueryKey, error })
         },
         { user, claims, isSuperAdmin, callerDeptId, callerOrgId },
       )
     }
-  }, [role, authenticatedDepartmentId, callerDeptId, callerOrgId, user?.organizationId, user?.departmentId, claims?.organizationId, claims?.departmentId])
+  }, [role, authenticatedDepartmentId, callerDeptId, callerOrgId, user, claims, isSuperAdmin, usersQueryKey])
 
   useEffect(() => {
     if (role !== 'engineer' && role !== 'department' && role !== 'surveyor' && role !== 'super-admin') return
@@ -611,13 +607,27 @@ function PortalWorkspace({ role }) {
 
   useEffect(() => {
     if (role !== 'engineer' && role !== 'department' && role !== 'surveyor') return
-    const surveyorFilterUid = role === 'surveyor' ? user?.uid : null
+    if (role === 'surveyor' && !user?.uid) return
+    if ((role === 'engineer' || role === 'department') && !authenticatedDepartmentId && orgResolveLoading) return
+    const filter = role === 'surveyor'
+      ? { surveyorUid: user.uid }
+      : isSuperAdmin
+        ? { isSuperAdmin: true }
+        : { departmentId: authenticatedDepartmentId }
     return subscribeSurveys(
-      (data) => setRealtimeSurveys(data),
-      (err) => console.warn('[PortalWorkspace] Surveys sync error:', err),
-      surveyorFilterUid,
+      (data) => {
+        setRealtimeSurveys(data)
+        setSurveysLoading(false)
+        setSurveysError(null)
+      },
+      (err) => {
+        console.warn('[PortalWorkspace] Surveys sync error:', err)
+        setSurveysLoading(false)
+        setSurveysError(err)
+      },
+      filter,
     )
-  }, [role, user])
+  }, [role, user?.uid, isSuperAdmin, authenticatedDepartmentId, orgResolveLoading])
 
   const routeModule = location.pathname.split('/').filter(Boolean)[1] || 'dashboard'
   const currentModule = config.navigation.some(([slug]) => slug === routeModule) ? routeModule : 'dashboard'
@@ -1155,15 +1165,17 @@ function PortalWorkspace({ role }) {
     }
 
     try {
-      await updateAssignmentStatus(assignmentId, 'In progress')
+      const assignment = canonicalAssignments.find((item) => item.id === assignmentId)
+      if (!assignment) {
+        throw new Error('This work order is not assigned to your account.')
+      }
+      const prepared = await prepareSurveyAssignment(assignment, user)
+      handleSelectSurveyAssignment(prepared.assignmentId)
+      goTo('new-survey')
     } catch (err) {
-      console.error('[handleStartSurvey] Unable to update assignment status:', err)
-      notify(`Unable to open assignment in Firebase: ${err.message || 'Database update failed.'}`)
-      return
+      console.error('[handleStartSurvey] Unable to open assignment:', err)
+      notify(`Unable to open assignment in Firebase: ${err.message || 'Assignment validation failed.'}`)
     }
-
-    handleSelectSurveyAssignment(assignmentId)
-    goTo('new-survey')
   }
 
   const updateRecord = async (record, status, message, decisionNotes = '', roleChoice = '', deptChoice = '') => {
@@ -1235,6 +1247,8 @@ function PortalWorkspace({ role }) {
           status: reviewStatus,
           remarks: decisionNotes,
           assignmentId: record.assignmentId,
+          departmentId: record.departmentId,
+          organizationId: record.organizationId,
         }, userWithSub)
         notify(message || (isApproval ? 'Survey report officially approved in Firebase.' : 'Revision requested for survey.'))
       } catch (err) {
@@ -1835,17 +1849,62 @@ function PortalWorkspace({ role }) {
           )}
 
           {/* Electricity Department Specific Modules */}
-          {currentModule === 'gis-map' && (
-            <GisMapModule
-              onSelectAsset={setSelected}
+          {(currentModule === 'comparator' || currentModule === 'planning' || currentModule === 'solutions') && (
+            <OptionComparatorModule
+              role={role}
               notify={notify}
+              assignments={canonicalAssignments}
+              assignmentsLoading={assignmentsLoading}
+              assignmentsError={assignmentsError}
+              surveys={canonicalSurveys}
+              surveysLoading={surveysLoading}
+              surveysError={surveysError}
               assets={canonicalAssets}
               projects={canonicalProjects}
-              surveys={canonicalSurveys}
+              assetsLoading={effectiveInfrastructureLoading}
+              assetsError={effectiveInfrastructureError}
+              projectsLoading={effectiveProjectsLoading}
+              projectsError={effectiveProjectsError}
+              departmentId={authenticatedDepartmentId}
+              organizationId={callerOrgId}
             />
           )}
-          {(currentModule === 'comparator' || currentModule === 'planning' || currentModule === 'solutions') && <OptionComparatorModule notify={notify} />}
-          {currentModule === 'cost-estimator' && <CostEstimatorModule notify={notify} />}
+          {currentModule === 'cost-estimator' && (
+            <CostEstimatorModule
+              user={{ ...user, role: 'department', departmentId: authenticatedDepartmentId, organizationId: callerOrgId }}
+              assignments={canonicalAssignments}
+              assignmentsLoading={assignmentsLoading}
+              assignmentsError={assignmentsError}
+              surveys={canonicalSurveys}
+              surveysLoading={surveysLoading}
+              surveysError={surveysError}
+              assets={canonicalAssets}
+              projects={canonicalProjects}
+              assetsLoading={effectiveInfrastructureLoading}
+              assetsError={effectiveInfrastructureError}
+              projectsLoading={effectiveProjectsLoading}
+              projectsError={effectiveProjectsError}
+              departmentId={authenticatedDepartmentId}
+              organizationId={callerOrgId}
+            />
+          )}
+          {currentModule === 'rate-catalogue' && role === 'department' && (
+            <RateCatalogueModule
+              role={role}
+              user={{ ...user, role: 'department', departmentId: authenticatedDepartmentId, organizationId: callerOrgId }}
+              departmentId={authenticatedDepartmentId}
+              organizationId={callerOrgId}
+              notify={notify}
+            />
+          )}
+          {currentModule === 'rate-approvals' && role === 'super-admin' && (
+            <RateCatalogueModule
+              role="super-admin"
+              user={{ ...user, role: 'super_admin' }}
+              departments={canonicalDepartments}
+              notify={notify}
+            />
+          )}
           {(currentModule === 'priority-engine' || currentModule === 'risk') && (
             <PriorityEngineModule
               onSelectAsset={setSelected}
@@ -1893,24 +1952,28 @@ function PortalWorkspace({ role }) {
               assets={canonicalAssets}
             />
           )}
-          {currentModule === 'feasibility' && <TechnicalFeasibilityChecker notify={notify} surveys={canonicalSurveys} />}
-          {currentModule === 'underground' && (
+          {role === 'engineer' && currentModule === 'complaint-work-orders' && (
+            <EngineerComplaintWorkOrdersModule
+              currentUser={authenticatedAdmin || user}
+              surveyors={departmentFieldSurveyors}
+              notify={notify}
+            />
+          )}
+          {currentModule === 'underground' && role === 'surveyor' && (
             <UndergroundUtilityAssessmentView
               key={`underground-${activeSurveyAssignmentId}`}
               notify={notify}
               surveyAssignmentId={role === 'surveyor' ? activeSurveyAssignmentId : null}
             />
           )}
-          {currentModule === 'soil-flood' && (
+          {currentModule === 'soil-flood' && role === 'surveyor' && (
             <SoilAndFloodAssessmentView
               key={`soil-flood-${activeSurveyAssignmentId}`}
               notify={notify}
               surveyAssignmentId={role === 'surveyor' ? activeSurveyAssignmentId : null}
             />
           )}
-          {currentModule === 'technical-remarks' && <TechnicalRemarksView notify={notify} />}
           {currentModule === 'approval-history' && <ApprovalHistoryView />}
-          {currentModule === 'recommendations' && <OptionComparatorModule notify={notify} />}
 
           {/* Field Surveyor Specific Modules */}
           {currentModule === 'street-details' && (
@@ -1934,6 +1997,13 @@ function PortalWorkspace({ role }) {
               notify={notify}
               assignmentId={activeSurveyAssignmentId}
               onNavigate={goTo}
+              subscription={currentOrgSubscription}
+              subscriptionAccess={subscriptionAccess}
+            />
+          )}
+          {role === 'surveyor' && currentModule === 'complaint-work-orders' && (
+            <SurveyorComplaintWorkOrdersModule
+              notify={notify}
               subscription={currentOrgSubscription}
               subscriptionAccess={subscriptionAccess}
             />
@@ -1994,9 +2064,30 @@ function PortalWorkspace({ role }) {
             />
           )}
 
+          {/* Citizen Complaints Modules (Super Admin & Electricity Department) */}
+          {role === 'super-admin' && currentModule === 'citizen-complaints' && (
+            <SuperAdminComplaintsModule
+              currentUser={authenticatedAdmin || user}
+              departments={canonicalDepartments}
+              notify={notify}
+            />
+          )}
+          {role === 'department' && currentModule === 'citizen-complaints' && (
+            <DepartmentComplaintsModule
+              currentUser={{
+                ...(authenticatedAdmin || user),
+                departmentId: authenticatedDepartmentId,
+                organizationId: callerOrgId,
+              }}
+              departmentId={authenticatedDepartmentId}
+              notify={notify}
+            />
+          )}
+
           {/* Standard Data Tables (Registry, Users, Approvals, Audits, Assignments, History) */}
           {currentModule !== 'dashboard' &&
-           currentModule !== 'gis-map' &&
+           currentModule !== 'citizen-complaints' &&
+           currentModule !== 'complaint-work-orders' &&
            currentModule !== 'comparator' &&
            currentModule !== 'planning' &&
            currentModule !== 'solutions' &&
@@ -2042,7 +2133,6 @@ function PortalWorkspace({ role }) {
               setPage={setPage}
               setSelected={setSelected}
               updateRecord={updateRecord}
-              onNavigate={goTo}
               onStartSurvey={handleStartSurvey}
               onAssignAsset={(assetRecord) => {
                 setCreateInitialValues({
@@ -2262,6 +2352,7 @@ function PortalWorkspace({ role }) {
             if (entity === 'assignments') goTo('assignments')
             else if (entity === 'surveys') goTo('surveys')
             else if (entity === 'projects') goTo('projects')
+            else if (entity === 'citizen_complaints') goTo('citizen-complaints')
             else if (entity === 'departments') goTo(role === 'department' ? 'priority-engine' : 'dashboard')
             else if (entity === 'infrastructure') goTo(role === 'department' ? 'gis' : 'dashboard')
             else if (entity === 'feasibility') goTo(role === 'engineer' ? 'feasibility' : 'surveys')
@@ -2371,10 +2462,15 @@ function getDescription(role, module) {
     departments: 'Manage regional electricity distribution departments, executive access, and regional substation clusters.',
     users: 'Review platform accounts, verify identity credentials, manage authorized roles, and track recent operational activity.',
     approvals: 'Review department onboarding requests, user registration credentials, and role verifications.',
+    'citizen-complaints': role === 'super-admin'
+      ? 'Review citizen-submitted electricity infrastructure complaints, verify evidence, approve or reject submissions, and forward approved complaints to Electricity Departments.'
+      : 'Inspect approved citizen complaints, dispatch them to your organization’s engineering queue, track Surveyor work, and resolve completed issues.',
+    'complaint-work-orders': role === 'engineer'
+      ? 'Review Department-dispatched complaints for your organization and assign verified Field Surveyors.'
+      : 'Complete your assigned complaint field work and submit findings to the Department.',
     subscriptions: 'Audit and manage organization subscriptions across electricity departments and private utilities with administrative controls.',
     subscription: 'View organization plan details, active validity dates, included capabilities, and renewal options.',
     infrastructure: 'Centralized registry of overhead poles, distribution transformers, 11 kV/33 kV lines, and underground cables.',
-    'gis-map': 'High-precision geospatial GIS map of regional electrical assets with live fault telemetry and risk layers.',
     comparator: 'Side-by-side technical, financial, and safety comparison of modern infrastructure alternatives.',
     'cost-estimator': 'Dynamic Bill of Quantities (BOQ) estimator for distribution lines, civil trenching, and substation upgrades.',
     'priority-engine': 'Algorithmic prioritization engine weighting mechanical deterioration, pedestrian density, and environmental hazards.',
@@ -2691,7 +2787,7 @@ function ActivityList({ notifications = [] }) {
   )
 }
 
-function DataTable({ module, role, rows, search, setSearch, statusFilter, setStatusFilter, riskFilter, setRiskFilter, dimensionFilter, setDimensionFilter, sortAscending, setSortAscending, page, setPage, setSelected, updateRecord, onNavigate, onStartSurvey, onAssignAsset, onSuspendUser, organization = null, user = null, loading = false, error = null }) {
+function DataTable({ module, role, rows, search, setSearch, statusFilter, setStatusFilter, riskFilter, setRiskFilter, dimensionFilter, setDimensionFilter, sortAscending, setSortAscending, page, setPage, setSelected, updateRecord, onStartSurvey, onAssignAsset, onSuspendUser, organization = null, user = null, loading = false, error = null }) {
   const pageSize = 6
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize))
   const currentRows = rows.slice((page - 1) * pageSize, page * pageSize)
@@ -2835,8 +2931,21 @@ function DataTable({ module, role, rows, search, setSearch, statusFilter, setSta
                         </button>
                       )}
                       {module === 'assignments' && role === 'surveyor' && (
-                        <button className="row-link" onClick={() => onStartSurvey ? onStartSurvey(row) : onNavigate('new-survey')}>
-                          Start Survey <ArrowRight size={14} />
+                        <button
+                          className="row-link"
+                          disabled={!getSurveyAssignmentAction(row.status) || !onStartSurvey}
+                          onClick={() => onStartSurvey?.(row)}
+                        >
+                          {getSurveyAssignmentAction(row.status) === 'resume'
+                            ? 'Resume Survey'
+                            : getSurveyAssignmentAction(row.status) === 'view'
+                              ? 'View Survey'
+                              : getSurveyAssignmentAction(row.status) === 'continue'
+                                ? 'Continue Survey'
+                                : getSurveyAssignmentAction(row.status) === 'start'
+                                  ? 'Start Survey'
+                                  : 'Unavailable'}
+                          <ArrowRight size={14} />
                         </button>
                       )}
                       {isInfrastructure && (role === 'department' || role === 'engineer') && onAssignAsset && (
